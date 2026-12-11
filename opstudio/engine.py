@@ -1,0 +1,272 @@
+"""Inference engines.
+
+Two backends share one interface:
+
+* ServerBackend (default) runs llama.cpp's official `llama-server` as a child
+  process and streams from its OpenAI-compatible API. Prebuilt Windows CUDA
+  builds are published with every llama.cpp release, so new model
+  architectures work without compiling anything, and unloading a model is
+  just stopping the process (VRAM is reliably freed). While a model is loaded
+  the same API is available to other programs.
+
+* PythonBackend runs the model in-process with llama-cpp-python. Optional:
+  `pip install llama-cpp-python` with a CUDA wheel, then `--backend python`.
+"""
+import gc
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from . import paths
+from .hardware import no_window
+
+
+def find_llama_server():
+    exe = "llama-server.exe" if os.name == "nt" else "llama-server"
+    if paths.BIN.exists():
+        hits = sorted(paths.BIN.rglob(exe))
+        if hits:
+            return hits[0]
+    found = shutil.which("llama-server")
+    return Path(found) if found else None
+
+
+def python_backend_available():
+    return importlib.util.find_spec("llama_cpp") is not None
+
+
+class ServerBackend:
+    name = "llama.cpp server"
+
+    def __init__(self, exe, port):
+        self.exe = Path(exe)
+        self.port = port
+        self.base = f"http://127.0.0.1:{port}"
+        self.proc = None
+        self._log = None
+
+    @property
+    def api_url(self):
+        return f"{self.base}/v1"
+
+    def _tail_log(self, n=25):
+        try:
+            lines = (paths.LOGS / "llama-server.log").read_text(
+                encoding="utf-8", errors="replace").splitlines()
+            return "\n".join(lines[-n:])
+        except OSError:
+            return ""
+
+    def load(self, model_path, n_ctx, n_gpu_layers):
+        self.unload()
+        paths.LOGS.mkdir(parents=True, exist_ok=True)
+        self._log = open(paths.LOGS / "llama-server.log", "w",
+                         encoding="utf-8", errors="replace")
+        cmd = [str(self.exe), "-m", str(model_path),
+               "-c", str(n_ctx),
+               "-ngl", str(999 if n_gpu_layers < 0 else n_gpu_layers),
+               "--host", "127.0.0.1", "--port", str(self.port),
+               "--jinja"]          # use the model's own chat template
+        self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
+                                     cwd=str(self.exe.parent), **no_window())
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                tail = self._tail_log()
+                self.unload()
+                raise RuntimeError(f"llama-server exited while loading.\n\n{tail}")
+            try:
+                if httpx.get(f"{self.base}/health", timeout=2).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass           # still starting / still loading weights (503)
+            time.sleep(0.5)
+        self.unload()
+        raise RuntimeError("Timed out waiting for llama-server to load the model.")
+
+    def unload(self):
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=10)
+            self.proc = None
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
+    def stream(self, messages, temperature, top_p, max_tokens):
+        """Yields (reasoning_delta, content_delta, timings_or_None)."""
+        payload = {"messages": messages, "stream": True, "temperature": temperature,
+                   "top_p": top_p, "max_tokens": max_tokens}
+        timeout = httpx.Timeout(None, connect=10)
+        with httpx.stream("POST", f"{self.base}/v1/chat/completions",
+                          json=payload, timeout=timeout) as r:
+            if r.status_code != 200:
+                r.read()
+                raise RuntimeError(f"server error {r.status_code}: {r.text[:500]}")
+            for line in r.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                obj = json.loads(data)
+                timings = obj.get("timings")
+                choices = obj.get("choices") or []
+                delta = choices[0].get("delta", {}) if choices else {}
+                yield (delta.get("reasoning_content") or "",
+                       delta.get("content") or "", timings)
+
+
+class PythonBackend:
+    name = "llama-cpp-python"
+    api_url = None
+
+    def __init__(self):
+        self.llm = None
+
+    def load(self, model_path, n_ctx, n_gpu_layers):
+        self.unload()
+        from llama_cpp import Llama
+        self.llm = Llama(model_path=str(model_path), n_ctx=n_ctx,
+                         n_gpu_layers=n_gpu_layers, verbose=False)
+
+    def unload(self):
+        if self.llm is not None:
+            close = getattr(self.llm, "close", None)
+            if close:
+                close()
+            self.llm = None
+            gc.collect()      # release VRAM before the next model loads
+
+    def stream(self, messages, temperature, top_p, max_tokens):
+        for chunk in self.llm.create_chat_completion(
+                messages=messages, stream=True, temperature=temperature,
+                top_p=top_p, max_tokens=max_tokens):
+            delta = chunk["choices"][0].get("delta", {})
+            yield "", delta.get("content") or "", None
+
+
+def split_think(reasoning, content):
+    """Separate a reasoning model's thinking from its answer.
+
+    Returns (thinking, answer, thinking_done). Handles both servers that send
+    reasoning in its own field and models that inline <think>...</think>.
+    """
+    if reasoning:
+        return reasoning, content, bool(content)
+    s = content.lstrip()
+    if s.startswith("<think>"):
+        body = s[len("<think>"):]
+        end = body.find("</think>")
+        if end == -1:
+            return body, "", False
+        return body[:end], body[end + len("</think>"):].lstrip(), True
+    if "</think>" in content:          # template opened <think> in the prompt
+        think, _, answer = content.partition("</think>")
+        return think, answer.lstrip(), True
+    return "", content, True
+
+
+class Engine:
+    def __init__(self, backend="auto", api_port=8081):
+        self.backend = None
+        self.problem = None
+        exe = find_llama_server()
+        if backend in ("auto", "server") and exe:
+            self.backend = ServerBackend(exe, api_port)
+        elif backend in ("auto", "python") and python_backend_available():
+            self.backend = PythonBackend()
+        elif backend == "server":
+            self.problem = "llama-server not found — run setup (it downloads llama.cpp)."
+        elif backend == "python":
+            self.problem = "llama-cpp-python is not installed."
+        else:
+            self.problem = ("No inference engine found — run setup (it downloads "
+                            "llama.cpp), or install llama-cpp-python.")
+        self.model_path = None
+        self.n_ctx = None
+        self.n_gpu_layers = None
+        self._lock = threading.Lock()
+
+    @property
+    def loaded(self):
+        return self.model_path is not None
+
+    @property
+    def model_name(self):
+        return Path(self.model_path).name if self.model_path else None
+
+    def describe(self):
+        if self.backend is None:
+            return f"⚠️ {self.problem}"
+        where = f" (`{self.backend.exe}`)" if isinstance(self.backend, ServerBackend) else ""
+        return f"**Engine:** {self.backend.name}{where}"
+
+    def load(self, model_path, n_ctx, n_gpu_layers):
+        if self.backend is None:
+            raise RuntimeError(self.problem)
+        with self._lock:
+            self.model_path = None
+            self.backend.load(model_path, n_ctx, n_gpu_layers)
+            self.model_path, self.n_ctx, self.n_gpu_layers = model_path, n_ctx, n_gpu_layers
+
+    def unload(self):
+        if self.backend is None:
+            return
+        with self._lock:
+            self.backend.unload()
+            self.model_path = None
+
+    def status(self):
+        if not self.loaded:
+            return "No model loaded."
+        layers = "all" if self.n_gpu_layers < 0 else self.n_gpu_layers
+        text = (f"✅ **{self.model_name}** · context {self.n_ctx} · "
+                f"GPU layers: {layers}")
+        if self.backend.api_url:
+            text += (f"\n\nOpenAI-compatible API while loaded: `{self.backend.api_url}` "
+                     "(local only; any model name works)")
+        return text
+
+    def chat(self, messages, temperature=0.7, top_p=0.95, max_tokens=2048):
+        """Stream a reply. Yields dicts with cumulative thinking/answer and stats."""
+        if not self.loaded:
+            raise RuntimeError("No model loaded.")
+        reasoning = content = ""
+        timings = None
+        pieces = 0
+        t0 = time.perf_counter()
+        first = None
+        for r, c, tm in self.backend.stream(messages, temperature, top_p, max_tokens):
+            if (r or c) and first is None:
+                first = time.perf_counter()
+            if r or c:
+                pieces += 1
+            reasoning += r
+            content += c
+            timings = tm or timings
+            thinking, answer, done = split_think(reasoning, content)
+            yield {"thinking": thinking, "answer": answer, "thinking_done": done,
+                   "stats": "generating…"}
+        end = time.perf_counter()
+        if timings and timings.get("predicted_per_second"):
+            tps, n = timings["predicted_per_second"], timings.get("predicted_n", pieces)
+        else:
+            gen = max(end - (first or end), 1e-6)
+            tps, n = pieces / gen, pieces
+        ttft = (first - t0) if first else 0.0
+        thinking, answer, done = split_think(reasoning, content)
+        yield {"thinking": thinking, "answer": answer, "thinking_done": True,
+               "stats": f"{n} tokens · {tps:.1f} tok/s · first token {ttft:.2f}s"}

@@ -1,0 +1,5 @@
+gradio>=5.20,<6
+huggingface_hub>=0.25
+httpx>=0.27
+# Optional in-process backend (run with --backend python). Install a CUDA build, e.g.:
+#   pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124
