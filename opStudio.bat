@@ -1,6 +1,6 @@
 @echo off
 rem One-click opStudio: runs setup the first time (or if anything is missing),
-rem then starts the app. Extra arguments go to opStudio, e.g. onPrem.bat --port 7861
+rem then starts the app. Extra arguments go to opStudio, e.g. opStudio.bat --port 7861
 setlocal
 cd /d "%~dp0"
 

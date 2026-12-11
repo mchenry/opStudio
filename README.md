@@ -18,7 +18,7 @@ an RTX 3080 in mind), and it also runs on macOS/Linux.
 Prerequisites: Python 3.10–3.12 from python.org (tick "Add python.exe to PATH")
 and a current NVIDIA driver.
 
-**Quickest:** double-click `onPrem.bat`. The first time it runs setup, then it
+**Quickest:** double-click `opStudio.bat`. The first time it runs setup, then it
 starts opStudio; after that it just starts it.
 
 Or do the two steps yourself:
