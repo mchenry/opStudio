@@ -6,6 +6,8 @@ Gradio represents them in the Chatbot component.
 """
 import base64
 import io
+import os
+import threading
 from pathlib import Path
 
 import gradio as gr
@@ -101,7 +103,11 @@ def build_app(engine):
         return text
 
     with gr.Blocks(title="opStudio") as demo:
-        gr.Markdown("# opStudio\nRun open models locally.")
+        with gr.Row(equal_height=True):
+            gr.Markdown("# opStudio\nRun open models locally.")
+            quit_btn = gr.Button("⏻ Quit opStudio", variant="stop", size="sm", scale=0,
+                                 min_width=160)
+        quit_md = gr.Markdown()
         gr.Markdown(f"{hardware.gpu_summary(gpu)}  \n{engine.describe()}")
         conv_state = gr.State([])
         chat_id = gr.State(None)
@@ -256,6 +262,13 @@ def build_app(engine):
                 chats.delete(cid)
             return [], [], None, gr.update(choices=chats.choices(), value=None)
 
+        def do_quit():
+            """Stop the model and the app (there may be no console to close)."""
+            engine.unload()
+            threading.Timer(1.0, lambda: os._exit(0)).start()   # let this reply reach the page
+            return "**opStudio has stopped.** You can close this browser tab."
+
+        quit_btn.click(do_quit, None, quit_md)
         refresh_btn.click(refresh_models, model_dd, model_dd)
         gr.on([model_dd.change, ctx.change], fit_text, [model_dd, ctx], fit_md)
         model_dd.change(show_model_card, model_dd, model_card)

@@ -22,8 +22,19 @@ an RTX 3080 in mind), and it also runs on macOS/Linux.
 Prerequisites: Python 3.10–3.12 from python.org (tick "Add python.exe to PATH")
 and a current NVIDIA driver.
 
-**Quickest:** double-click `opStudio.bat`. The first time it runs setup, then it
-starts opStudio; after that it just starts it.
+**Quickest:** double-click `opStudio.bat`. The first time it runs setup (in a
+window, so you can see progress), then starts opStudio **without a console
+window**; after that it just starts it. It also creates an **`opStudio`
+shortcut** in the folder, which starts it with no window flash at all; copy it
+to your Desktop or Start menu if you like.
+
+Without a console window:
+- stop opStudio with the **⏻ Quit opStudio** button at the top of the page
+  (closing the browser tab leaves it running in the background);
+- launching it again while it's running just reopens the browser tab;
+- output goes to `logs\opstudio.log`, and startup errors appear in a pop-up.
+
+`start.bat` still runs it in a console window, which is handy for troubleshooting.
 
 Or do the two steps yourself:
 
