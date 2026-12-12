@@ -24,7 +24,8 @@ def main():
     atexit.register(engine.unload)   # never leave llama-server holding VRAM
     demo = build_app(engine)
     demo.queue().launch(server_name=args.host, server_port=args.port,
-                        inbrowser=not args.no_browser)
+                        inbrowser=not args.no_browser,
+                        allowed_paths=[str(paths.CHATS)])   # lets the chat show saved images
 
 
 if __name__ == "__main__":

@@ -9,7 +9,11 @@ an RTX 3080 in mind), and it also runs on macOS/Linux.
 - **Chat:** load a model onto the GPU, chat with streaming replies,
   tokens/second stats, collapsible "thinking" for reasoning models, a system
   prompt, and sampling settings.
-- **History:** every conversation is saved as JSON in `chats/` and can be reopened.
+- **Images:** with a vision model (Gemma 3, Qwen-VL, Mistral Small…) downloaded
+  together with its `mmproj` vision projector, attach or paste images in the
+  message box and ask about them. Models that can see are marked 🖼.
+- **History:** every conversation is saved as JSON in `chats/` (images in
+  `chats/images/`) and can be reopened.
 - **Local API:** while a model is loaded, an OpenAI-compatible endpoint runs at
   `http://127.0.0.1:8081/v1`, so other scripts and tools can use the same model.
 
@@ -96,6 +100,48 @@ length) plus overhead, compared with total VRAM minus ~0.8 GB for Windows.
   slows down a lot. Mixture-of-experts models (e.g. 30B with ~3B active) tolerate
   this best.
 - If loading fails with an out-of-memory error, reduce context length first.
+
+## Model info and the safety tile
+
+Every model, in search results, on the Discover tab and on the Chat tab, shows:
+
+- **Who made it** (e.g. Qwen (Alibaba), Google, Meta), taken from the repo's listed
+  base model, and who **packaged** it if that's someone else (e.g. unsloth).
+- **What type** it is: Text, Vision (reads images), Image generation/editing,
+  Embeddings, Speech. opStudio runs Text and Vision; other types are labelled
+  "can't run this type yet".
+- A **🛡 safety tile** rating where the model came from:
+  - ✅ **Trusted source:** published by the maker, or a straight conversion of the
+    maker's original by a well-known converter.
+  - ⚠️ **Review:** unknown uploader, a community fine-tune or merge, no listed base
+    model, or few downloads.
+  - ⛔ **Caution:** safety training removed ("abliterated", "uncensored"…), or
+    Hugging Face's security scanner flagged files.
+
+  The card lists the reasons, plus the license (non-commercial and custom
+  licenses are called out). The tile is about provenance, not a guarantee of
+  behaviour. The lists of makers, trusted converters and red-flag words are in
+  `opstudio/modelinfo.py` and are easy to edit.
+
+Model info is saved as `opstudio-meta.json` next to each download, so the Chat
+tab can show it offline. Models downloaded before this feature get their info
+fetched the first time you select them.
+
+## Chatting about images
+
+1. On **Discover**, search for a vision model, e.g. `gemma-3 12b` or `qwen2.5-vl 7b`.
+   Vision repos show a **🖼 Vision projector** dropdown; leave it selected and download.
+   (Already have the model? Download again with the projector selected; the model
+   file itself won't be re-downloaded.)
+2. On **Chat**, the model shows 🖼 in the list. **Load** it; the status line confirms
+   "Images enabled".
+3. Attach images with the paperclip in the message box (or paste/drag them in), add
+   a question, press Enter.
+
+Images are downscaled to 1024 px on the long side before they're sent, because
+each image costs many tokens of context. The projector adds 0.5–1.5 GB of VRAM,
+which the fit estimate includes. Image input needs the default llama.cpp server
+backend (not `--backend python`).
 
 ## Troubleshooting
 

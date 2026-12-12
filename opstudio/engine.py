@@ -44,6 +44,7 @@ def python_backend_available():
 
 class ServerBackend:
     name = "llama.cpp server"
+    supports_vision = True      # via --mmproj; images arrive as OpenAI image_url parts
 
     def __init__(self, exe, port):
         self.exe = Path(exe)
@@ -64,7 +65,7 @@ class ServerBackend:
         except OSError:
             return ""
 
-    def load(self, model_path, n_ctx, n_gpu_layers):
+    def load(self, model_path, n_ctx, n_gpu_layers, projector=None):
         self.unload()
         paths.LOGS.mkdir(parents=True, exist_ok=True)
         self._log = open(paths.LOGS / "llama-server.log", "w",
@@ -74,6 +75,8 @@ class ServerBackend:
                "-ngl", str(999 if n_gpu_layers < 0 else n_gpu_layers),
                "--host", "127.0.0.1", "--port", str(self.port),
                "--jinja"]          # use the model's own chat template
+        if projector:
+            cmd += ["--mmproj", str(projector)]
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
                                      cwd=str(self.exe.parent), **no_window())
         deadline = time.time() + 600
@@ -132,11 +135,12 @@ class ServerBackend:
 class PythonBackend:
     name = "llama-cpp-python"
     api_url = None
+    supports_vision = False     # needs a model-specific chat handler; not wired up
 
     def __init__(self):
         self.llm = None
 
-    def load(self, model_path, n_ctx, n_gpu_layers):
+    def load(self, model_path, n_ctx, n_gpu_layers, projector=None):
         self.unload()
         from llama_cpp import Llama
         self.llm = Llama(model_path=str(model_path), n_ctx=n_ctx,
@@ -198,11 +202,18 @@ class Engine:
         self.model_path = None
         self.n_ctx = None
         self.n_gpu_layers = None
+        self.projector = None
+        self.projector_ignored = False
         self._lock = threading.Lock()
 
     @property
     def loaded(self):
         return self.model_path is not None
+
+    @property
+    def vision(self):
+        """True when the loaded model can take images."""
+        return self.loaded and self.projector is not None
 
     @property
     def model_name(self):
@@ -214,13 +225,16 @@ class Engine:
         where = f" (`{self.backend.exe}`)" if isinstance(self.backend, ServerBackend) else ""
         return f"**Engine:** {self.backend.name}{where}"
 
-    def load(self, model_path, n_ctx, n_gpu_layers):
+    def load(self, model_path, n_ctx, n_gpu_layers, projector=None):
         if self.backend is None:
             raise RuntimeError(self.problem)
+        use = projector if self.backend.supports_vision else None
         with self._lock:
-            self.model_path = None
-            self.backend.load(model_path, n_ctx, n_gpu_layers)
+            self.model_path = self.projector = None
+            self.backend.load(model_path, n_ctx, n_gpu_layers, use)
             self.model_path, self.n_ctx, self.n_gpu_layers = model_path, n_ctx, n_gpu_layers
+            self.projector = use
+            self.projector_ignored = bool(projector) and not use
 
     def unload(self):
         if self.backend is None:
@@ -235,6 +249,10 @@ class Engine:
         layers = "all" if self.n_gpu_layers < 0 else self.n_gpu_layers
         text = (f"✅ **{self.model_name}** · context {self.n_ctx} · "
                 f"GPU layers: {layers}")
+        if self.vision:
+            text += f"\n\n🖼 Images enabled (`{Path(self.projector).name}`) — attach them in the message box."
+        elif self.projector_ignored:
+            text += f"\n\nText only: the {self.backend.name} backend can't use the vision projector."
         if self.backend.api_url:
             text += (f"\n\nOpenAI-compatible API while loaded: `{self.backend.api_url}` "
                      "(local only; any model name works)")

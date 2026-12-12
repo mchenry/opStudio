@@ -1,12 +1,15 @@
 """Model discovery (Hugging Face), downloads, and the local model library."""
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download
 
-from . import paths
+from . import modelinfo, paths
 from .hardware import GIB
+
+META_FILE = "opstudio-meta.json"   # cached model info saved next to each download
 
 _api = HfApi()   # picks up HF_TOKEN from the environment for gated models
 
@@ -41,7 +44,10 @@ def fmt_count(n):
 
 
 def search(query, limit=30):
-    """GGUF repos on Hugging Face matching `query`, most downloaded first."""
+    """GGUF repos on Hugging Face matching `query`, most downloaded first.
+
+    Returns [{"id", "downloads", "likes", "meta"}], meta from modelinfo.describe.
+    """
     kwargs = dict(search=(query or "").strip() or None, filter="gguf",
                   sort="downloads", limit=limit)
     try:
@@ -49,7 +55,8 @@ def search(query, limit=30):
     except TypeError:         # newer huggingface_hub dropped `direction`
         models = list(_api.list_models(**kwargs))
     models.sort(key=lambda m: getattr(m, "downloads", 0) or 0, reverse=True)
-    return [(m.id, getattr(m, "downloads", 0) or 0, getattr(m, "likes", 0) or 0)
+    return [{"id": m.id, "downloads": getattr(m, "downloads", 0) or 0,
+             "likes": getattr(m, "likes", 0) or 0, "meta": modelinfo.from_hf(m)}
             for m in models]
 
 
@@ -62,14 +69,46 @@ def _sibling_size(s):
     return getattr(lfs, "size", 0) or 0
 
 
-def repo_variants(repo_id):
-    """The downloadable GGUF variants (one per quantization) in a repo."""
-    info = _api.model_info(repo_id, files_metadata=True)
-    groups = {}
+def is_projector(name):
+    """mmproj files are vision projectors: they let a model take images."""
+    return "mmproj" in Path(name).name.lower()
+
+
+def _projector_rank(name):
+    """Prefer F16 (works everywhere), then BF16, then Q8, then anything else."""
+    low = Path(name).name.lower()
+    if "f16" in low and "bf16" not in low:
+        return (0, low)
+    if "bf16" in low:
+        return (1, low)
+    if "q8" in low:
+        return (2, low)
+    return (3, low)
+
+
+def _model_info(repo_id, files=False):
+    try:
+        return _api.model_info(repo_id, files_metadata=files, securityStatus=True)
+    except TypeError:          # older huggingface_hub without securityStatus
+        return _api.model_info(repo_id, files_metadata=files)
+
+
+def repo_details(repo_id):
+    """(variants, projectors, meta) for a repo.
+
+    variants: the downloadable models, one per quantization, smallest first.
+    projectors: [(filename, size)] of vision projectors, best first; empty for
+    text-only models.
+    meta: maker / type / safety rating from modelinfo.describe.
+    """
+    info = _model_info(repo_id, files=True)
+    groups, projectors = {}, []
     for s in info.siblings or []:
         name = s.rfilename
-        low = name.lower()
-        if not low.endswith(".gguf") or "mmproj" in low:   # skip vision projectors
+        if not name.lower().endswith(".gguf"):
+            continue
+        if is_projector(name):
+            projectors.append((name, _sibling_size(s)))
             continue
         key = SHARD_RE.sub(".gguf", name)
         v = groups.setdefault(key, Variant(key=key, quant=quant_of(name)))
@@ -77,19 +116,51 @@ def repo_variants(repo_id):
         v.size += _sibling_size(s)
     for v in groups.values():
         v.files.sort()
-    return sorted(groups.values(), key=lambda v: v.size)
+    projectors.sort(key=lambda p: _projector_rank(p[0]))
+    meta = modelinfo.from_hf(info, has_projector=bool(projectors))
+    return sorted(groups.values(), key=lambda v: v.size), projectors, meta
 
 
 def repo_dir(repo_id):
     return paths.MODELS / repo_id.replace("/", "__")
 
 
-def download(repo_id, files):
-    """Download every file of a variant; returns the path to load (first shard)."""
+def download(repo_id, files, projector=None, meta=None):
+    """Download every file of a variant (plus an optional vision projector).
+
+    Saves the model's info next to it for the Chat tab. Returns the path to
+    load (first shard).
+    """
     dest = repo_dir(repo_id)
+    if meta:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     for f in files:
         hf_hub_download(repo_id, f, local_dir=dest)
+    if projector:
+        hf_hub_download(repo_id, projector, local_dir=dest)
     return str((dest / sorted(files)[0]).resolve())
+
+
+def _repo_root(model_path):
+    """(folder holding a model's repo, repo id or None)."""
+    p = Path(model_path).resolve()
+    try:
+        rel = p.relative_to(paths.MODELS.resolve())
+    except ValueError:
+        return p.parent, None
+    if len(rel.parts) > 1:
+        return paths.MODELS.resolve() / rel.parts[0], rel.parts[0].replace("__", "/")
+    return p.parent, None
+
+
+def find_projector(model_path):
+    """The vision projector downloaded alongside a model, or None."""
+    root, _ = _repo_root(model_path)
+    hits = [q for q in root.rglob("*.gguf") if is_projector(q.name) and ".cache" not in q.parts]
+    if not hits:
+        return None
+    return str(min(hits, key=lambda q: _projector_rank(q.name)))
 
 
 def model_size(path):
@@ -102,13 +173,45 @@ def model_size(path):
     return sum(q.stat().st_size for q in p.parent.glob(f"{prefix}-*-of-{m.group(2)}.gguf"))
 
 
+def cached_meta(model_path):
+    """Model info saved at download time, or None."""
+    root, _ = _repo_root(model_path)
+    try:
+        meta = json.loads((root / META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if find_projector(model_path):
+        meta["type"] = "vision"
+    return meta
+
+
+def local_meta(model_path):
+    """Model info for a downloaded model: cached, or fetched once and cached."""
+    meta = cached_meta(model_path)
+    if meta:
+        return meta
+    root, repo_id = _repo_root(model_path)
+    if not repo_id:
+        return None
+    try:
+        meta = modelinfo.from_hf(_model_info(repo_id),
+                                 has_projector=bool(find_projector(model_path)))
+    except Exception:      # offline, renamed or deleted repo
+        return None
+    try:
+        (root / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return meta
+
+
 def local_models():
     """[(label, path)] for every downloaded model, newest repo names sorted."""
     out = []
     if not paths.MODELS.exists():
         return out
     for p in sorted(paths.MODELS.rglob("*.gguf")):
-        if ".cache" in p.parts or "mmproj" in p.name.lower():
+        if ".cache" in p.parts or is_projector(p.name):
             continue
         m = SHARD_RE.search(p.name)
         if m and m.group(1) != "00001":          # list split models once
@@ -116,5 +219,8 @@ def local_models():
         rel = p.relative_to(paths.MODELS)
         repo = rel.parts[0].replace("__", "/") if len(rel.parts) > 1 else "(local)"
         size = model_size(p) / GIB
-        out.append((f"{repo} · {p.name} ({size:.1f} GB)", str(p.resolve())))
+        vision = " 🖼" if find_projector(p) else ""
+        meta = cached_meta(p)
+        tile = modelinfo.LEVELS[meta["level"]][1] if meta else modelinfo.LEVELS["unknown"][1]
+        out.append((f"{tile} {repo} · {p.name} ({size:.1f} GB){vision}", str(p.resolve())))
     return out
