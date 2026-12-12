@@ -16,6 +16,15 @@ for %%V in (3.12 3.11 3.13 3.10 3.14) do (
 if not defined PY (
     python -c "%CHECK%" >nul 2>nul && set "PY=python"
 )
+rem Not on PATH (e.g. just installed and Explorer hasn't picked up the new PATH):
+rem look in the standard install folders directly.
+if not defined PY (
+    for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*" "%ProgramFiles%\Python3*" "%LOCALAPPDATA%\Python\pythoncore-3*") do (
+        if not defined PY if exist "%%~D\python.exe" (
+            "%%~D\python.exe" -c "%CHECK%" >nul 2>nul && set "PY="%%~D\python.exe""
+        )
+    )
+)
 if not defined PY (
     echo.
     echo opStudio needs Python 3.10 or newer, and none was found.
@@ -27,8 +36,8 @@ if not defined PY (
     echo and tick "Add python.exe to PATH", then run this again.
     exit /b 1
 )
-for /f "delims=" %%I in ('%PY% -c "import sys; print(sys.version.split()[0])"') do set "PYVER=%%I"
-echo Using Python %PYVER% (%PY%)
+echo Using %PY%:
+%PY% --version
 
 rem Rebuild a .venv left over from an older Python.
 if exist .venv\Scripts\python.exe (
