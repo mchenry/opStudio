@@ -20,6 +20,9 @@ DEFAULT_SYSTEM = "You are a helpful assistant."
 THINK_TITLE = "💭 Thinking"
 IMAGE_MAX_SIDE = 1024     # downscale photos: big images cost thousands of tokens
 EMPTY_INPUT = {"text": "", "files": []}
+REPO_HEADERS = ["Safety", "Repository", "Type", "Made by", "Downloads", "♥"]
+FILE_HEADERS = ["Quant", "Size", "Fit on your GPU", "File"]
+REPO_ID_COL, FILE_KEY_COL = 1, 3
 SAFETY_LEGEND = (
     "🛡 **Safety tile:** ✅ trusted source (the maker, or a well-known converter of the "
     "maker's original) · ⚠️ review (unknown uploader, community fine-tune, few downloads) · "
@@ -171,15 +174,23 @@ def build_app(engine):
                 search_tb = gr.Textbox(label="Search", scale=5,
                                        placeholder="e.g. qwen3 8b, gemma-3 12b, qwen2.5-vl 7b")
                 search_btn = gr.Button("Search", variant="primary", scale=1)
-            results_dd = gr.Dropdown(label="Repositories (most downloaded first)", choices=[],
-                                     value=None)
+            search_md = gr.Markdown()
+            repo_table = gr.Dataframe(
+                headers=REPO_HEADERS, datatype=["str"] * len(REPO_HEADERS),
+                interactive=False, wrap=True, visible=False,
+                label="Repositories, most downloaded first: click a row to see its files")
             repo_card = gr.HTML()
             files_md = gr.Markdown()
-            variant_dd = gr.Dropdown(label="File / quantization", choices=[], value=None)
-            projector_dd = gr.Dropdown(label="🖼 Vision projector (enables image input)",
-                                       choices=[], value=None, visible=False)
-            download_btn = gr.Button("Download", variant="primary")
+            files_table = gr.Dataframe(
+                headers=FILE_HEADERS, datatype=["str"] * len(FILE_HEADERS),
+                interactive=False, wrap=True, visible=False,
+                label="Files: click a row to choose which one to download")
+            projector_cb = gr.Checkbox(value=True, visible=False)
+            selected_md = gr.Markdown()
+            download_btn = gr.Button("Download", variant="primary", interactive=False)
             download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
+            search_ids = gr.State([])      # repo ids in table order
+            selected_key = gr.State(None)  # chosen file (variant key)
 
         # ----- chat tab handlers -----
 
@@ -287,63 +298,112 @@ def build_app(engine):
 
         # ----- discover tab handlers -----
 
+        def _clicked(evt, keys, col):
+            """The key of the clicked row (robust to the table being re-sorted)."""
+            row = getattr(evt, "row_value", None)
+            if row and len(row) > col and row[col] in keys:
+                return row[col]
+            idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+            return keys[idx] if isinstance(idx, int) and 0 <= idx < len(keys) else None
+
+        def _file_rows(rstate, n_ctx):
+            proj = rstate.get("projector")
+            extra = proj[1] if proj else 0
+            rows = []
+            for key in rstate["order"]:
+                size, parts, quant = rstate["sizes"][key], len(rstate["files"][key]), rstate["quants"][key]
+                need = hardware.estimate_need_gb(size + extra, int(n_ctx))
+                emoji, label = hardware.fit_badge(need, gpu)
+                size_txt = f"{size / hardware.GIB:.1f} GB" + (f" ({parts} parts)" if parts > 1 else "")
+                rows.append([quant, size_txt, f"{emoji} {label}", key])
+            return rows
+
+        def _selection(rstate, key, n_ctx):
+            """Outputs for a chosen file: selected text, download button."""
+            if not key:
+                return "", gr.update(value="Download", interactive=False)
+            row = next(r for r in _file_rows(rstate, n_ctx) if r[FILE_KEY_COL] == key)
+            return (f"**Selected:** `{key}` · {row[0]} · {row[1]} · {row[2]}",
+                    gr.update(value=f"⬇ Download {row[0]} ({row[1].split(' (')[0]})",
+                              interactive=True))
+
         def do_search(query):
+            """Outputs: search message, repo table, ids, then clears the file area."""
+            cleared = ("", "", gr.update(value=None, visible=False),   # card, message, table
+                       gr.update(visible=False), {}, None, "",             # projector, state, key, text
+                       gr.update(value="Download", interactive=False))
             try:
                 hits = catalog.search(query)
             except Exception as e:
-                raise gr.Error(f"Search failed: {e}")
+                return (f"❌ Search failed: {e}", gr.update(visible=False), []) + cleared
             if not hits:
-                return gr.update(choices=[], value=None), "No GGUF repos found."
-            choices = [(f"{modelinfo.short_label(h['meta'])}  ·  {h['id']}  ·  "
-                        f"{catalog.fmt_count(h['downloads'])} downloads", h["id"])
-                       for h in hits]
-            return gr.update(choices=choices, value=hits[0]["id"]), ""
+                return ("No GGUF repos found — try fewer or different words.",
+                        gr.update(visible=False), []) + cleared
+            rows = []
+            for h in hits:
+                m = h["meta"]
+                label, emoji, _ = modelinfo.LEVELS[m["level"]]
+                maker = m["maker"] + ("?" if m.get("maker_guessed") else "")
+                rows.append([f"{emoji} {label}", h["id"], modelinfo.type_label(m["type"]),
+                             maker, catalog.fmt_count(h["downloads"]), str(h["likes"])])
+            return ((f"{len(hits)} repositories found.", gr.update(value=rows, visible=True),
+                     [h["id"] for h in hits]) + cleared)
 
-        def show_files(repo, n_ctx):
-            """Outputs: repo card, files table, variant dropdown, repo state, projector dropdown."""
-            no_projector = gr.update(choices=[], value=None, visible=False)
-            no_variants = gr.update(choices=[], value=None)
+        def on_repo_select(ids, n_ctx, evt: gr.SelectData):
+            """Outputs: card, files message, files table, projector box, repo state,
+            selected key, selected text, download button."""
+            repo = _clicked(evt, ids, REPO_ID_COL)
+            nothing = ("", "", gr.update(value=None, visible=False), gr.update(visible=False),
+                       {}, None, "", gr.update(value="Download", interactive=False))
             if not repo:
-                return "", "", no_variants, {}, no_projector
+                return nothing
             try:
                 vs, projectors, meta = catalog.repo_details(repo)
             except Exception as e:
-                return "", f"❌ Couldn't list files: {e}", no_variants, {}, no_projector
+                return ("", f"❌ Couldn't list files of `{repo}`: {e}") + nothing[2:]
             card = modelinfo.card_html(meta)
             if not vs:
-                return card, "No GGUF files in this repo.", no_variants, {}, no_projector
-            proj_size = projectors[0][1] if projectors else 0
-            rows = ["| File | Quant | Size | Fit |", "|---|---|---|---|"]
-            choices, best = [], None
-            for v in vs:
-                need = hardware.estimate_need_gb(v.size + proj_size, int(n_ctx))
-                emoji, label = hardware.fit_badge(need, gpu)
-                size = f"{v.size / hardware.GIB:.1f} GB"
-                parts = f" ({len(v.files)} parts)" if len(v.files) > 1 else ""
-                rows.append(f"| `{v.key}`{parts} | {v.quant} | {size} | {emoji} {label} |")
-                choices.append((f"{v.quant} · {size} · {emoji} {v.key}", v.key))
-                if v.quant == "Q4_K_M" or (best is None and emoji == "🟢"):
-                    best = v.key
-            table = "\n".join(rows)
+                return (card, "No GGUF files in this repo.") + nothing[2:]
+            rstate = {"repo": repo, "meta": meta, "order": [v.key for v in vs],
+                      "files": {v.key: v.files for v in vs},
+                      "sizes": {v.key: v.size for v in vs},
+                      "quants": {v.key: v.quant for v in vs},
+                      "projector": list(projectors[0]) if projectors else None}
+            rows = _file_rows(rstate, n_ctx)
+            best = next((r[FILE_KEY_COL] for r in rows if r[0] == "Q4_K_M"), None) or \
+                next((r[FILE_KEY_COL] for r in rows if r[2].startswith("🟢")), rows[0][FILE_KEY_COL])
             if projectors:
-                table += ("\n\n🖼 **Vision model** — this repo has a vision projector. Keep it "
-                          "selected below to chat about images (fit estimates include it).")
-                proj_update = gr.update(
-                    choices=[("None (text only)", "")] +
-                            [(f"{name} · {size / hardware.GIB:.2f} GB", name)
-                             for name, size in projectors],
-                    value=projectors[0][0], visible=True)
+                name, size = projectors[0]
+                proj = gr.update(visible=True, value=True,
+                                 label=f"🖼 Also download the vision projector ({name}, "
+                                       f"{size / hardware.GIB:.2f} GB): needed to chat about images")
             else:
-                proj_update = no_projector
-            return (card, table, gr.update(choices=choices, value=best or vs[0].key),
-                    {"files": {v.key: v.files for v in vs}, "meta": meta}, proj_update)
+                proj = gr.update(visible=False, value=False)
+            sel_text, btn = _selection(rstate, best, n_ctx)
+            return (card, f"**{repo}**: {len(rows)} files", gr.update(value=rows, visible=True),
+                    proj, rstate, best, sel_text, btn)
 
-        def do_download(repo, key, rstate, projector, progress=gr.Progress(track_tqdm=True)):
-            if not repo or not key or key not in (rstate or {}).get("files", {}):
+        def on_file_select(rstate, n_ctx, evt: gr.SelectData):
+            key = _clicked(evt, (rstate or {}).get("order", []), FILE_KEY_COL)
+            if not key:
+                return gr.update(), gr.update(), gr.update()
+            sel_text, btn = _selection(rstate, key, n_ctx)
+            return key, sel_text, btn
+
+        def on_ctx_change(rstate, key, n_ctx):
+            """Re-rate the files' fit when the context length changes."""
+            if not rstate:
+                return gr.update(), gr.update(), gr.update()
+            sel_text, btn = _selection(rstate, key, n_ctx)
+            return gr.update(value=_file_rows(rstate, n_ctx)), sel_text, btn
+
+        def do_download(rstate, key, with_projector, progress=gr.Progress(track_tqdm=True)):
+            if not rstate or key not in rstate.get("files", {}):
                 raise gr.Error("Pick a repository and a file first.")
+            repo = rstate["repo"]
+            projector = rstate["projector"][0] if with_projector and rstate.get("projector") else None
             try:
-                path = catalog.download(repo, rstate["files"][key], projector or None,
-                                        rstate.get("meta"))
+                path = catalog.download(repo, rstate["files"][key], projector, rstate.get("meta"))
             except Exception as e:
                 hint = ""
                 if "gated" in str(e).lower() or "401" in str(e) or "403" in str(e):
@@ -355,10 +415,16 @@ def build_app(engine):
                     "press Load.",
                     gr.update(choices=catalog.local_models(), value=path))
 
-        gr.on([search_btn.click, search_tb.submit], do_search, search_tb, [results_dd, files_md])
-        results_dd.change(show_files, [results_dd, ctx],
-                          [repo_card, files_md, variant_dd, repo_state, projector_dd])
-        download_btn.click(do_download, [results_dd, variant_dd, repo_state, projector_dd],
+        file_area = [repo_card, files_md, files_table, projector_cb, repo_state,
+                     selected_key, selected_md, download_btn]
+        gr.on([search_btn.click, search_tb.submit], do_search, search_tb,
+              [search_md, repo_table, search_ids] + file_area)
+        repo_table.select(on_repo_select, [search_ids, ctx], file_area)
+        files_table.select(on_file_select, [repo_state, ctx],
+                           [selected_key, selected_md, download_btn])
+        ctx.change(on_ctx_change, [repo_state, selected_key, ctx],
+                   [files_table, selected_md, download_btn])
+        download_btn.click(do_download, [repo_state, selected_key, projector_cb],
                            [download_md, model_dd])
 
     return demo

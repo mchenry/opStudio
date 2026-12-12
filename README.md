@@ -51,7 +51,8 @@ start.bat
 ```
 
 A browser tab opens at <http://127.0.0.1:7860>. Go to **Discover**, search for
-something like `qwen3 8b`, pick a **Q4_K_M** file, download it, then **Load** it
+something like `qwen3 8b`, click a repository row, click a file row (the
+**Q4_K_M** file is chosen for you), download it, then **Load** it
 on the **Chat** tab.
 
 Update llama.cpp later with `setup.bat --force`.
@@ -141,7 +142,8 @@ fetched the first time you select them.
 ## Chatting about images
 
 1. On **Discover**, search for a vision model, e.g. `gemma-3 12b` or `qwen2.5-vl 7b`.
-   Vision repos show a **🖼 Vision projector** dropdown; leave it selected and download.
+   Vision repos show a **🖼 Also download the vision projector** checkbox; leave it
+   ticked and download.
    (Already have the model? Download again with the projector selected; the model
    file itself won't be re-downloaded.)
 2. On **Chat**, the model shows 🖼 in the list. **Load** it; the status line confirms
