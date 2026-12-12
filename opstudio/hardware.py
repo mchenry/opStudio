@@ -70,6 +70,20 @@ def fit_badge(need_gb, gpu):
     return "🔴", "too big for this GPU"
 
 
+Q4_K_M_BITS = 4.85         # average bits per weight of a Q4_K_M file
+VISION_PROJECTOR_GB = 0.85  # typical mmproj size
+
+
+def estimate_q4_bytes(params, vision=False):
+    """Approximate size of a model's Q4_K_M file (plus projector) from its parameters."""
+    return params * Q4_K_M_BITS / 8 + (VISION_PROJECTOR_GB * GIB if vision else 0)
+
+
+def fit_short(need_gb, gpu):
+    emoji, _ = fit_badge(need_gb, gpu)
+    return f"{emoji} " + {"🟢": "fits", "🟡": "partial", "🔴": "too big"}.get(emoji, "unknown")
+
+
 def gpu_summary(gpu):
     if gpu is None:
         return "No NVIDIA GPU detected — models will run on CPU (or Apple Silicon via llama.cpp)."

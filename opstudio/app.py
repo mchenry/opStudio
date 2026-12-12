@@ -20,7 +20,9 @@ DEFAULT_SYSTEM = "You are a helpful assistant."
 THINK_TITLE = "💭 Thinking"
 IMAGE_MAX_SIDE = 1024     # downscale photos: big images cost thousands of tokens
 EMPTY_INPUT = {"text": "", "files": []}
-REPO_HEADERS = ["Safety", "Repository", "Type", "Made by", "Downloads", "♥"]
+SELECTED_ROW_STYLE = "background-color: rgba(99,102,241,0.28); font-weight: 600"
+REPO_HEADERS = ["Safety", "Repository", "Type", "Made by", "Params",
+                "Fit on your GPU (Q4_K_M)", "Downloads", "♥"]
 FILE_HEADERS = ["Quant", "Size", "Fit on your GPU", "File"]
 REPO_ID_COL, FILE_KEY_COL = 1, 3
 SAFETY_LEGEND = (
@@ -189,7 +191,7 @@ def build_app(engine):
             selected_md = gr.Markdown()
             download_btn = gr.Button("Download", variant="primary", interactive=False)
             download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
-            search_ids = gr.State([])      # repo ids in table order
+            search_state = gr.State([])    # search hits in table order
             selected_key = gr.State(None)  # chosen file (variant key)
 
         # ----- chat tab handlers -----
@@ -306,6 +308,34 @@ def build_app(engine):
             idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
             return keys[idx] if isinstance(idx, int) and 0 <= idx < len(keys) else None
 
+        def _styled(rows, headers, selected_row):
+            """Rows as a table value, with the whole selected row highlighted."""
+            import pandas as pd            # installed with Gradio
+            df = pd.DataFrame(rows, columns=headers)
+            if selected_row is None:
+                return df
+            return df.style.apply(
+                lambda r: [SELECTED_ROW_STYLE if r.name == selected_row else ""] * len(r), axis=1)
+
+        def _repo_table(hits, n_ctx, selected=None):
+            rows, sel = [], None
+            for i, h in enumerate(hits):
+                m = h["meta"]
+                label, emoji, _ = modelinfo.LEVELS[m["level"]]
+                maker = m["maker"] + ("?" if m.get("maker_guessed") else "")
+                if h.get("params"):
+                    size = hardware.estimate_q4_bytes(h["params"], vision=m["type"] == "vision")
+                    need = hardware.estimate_need_gb(size, int(n_ctx))
+                    fit = f"{hardware.fit_short(need, gpu)} · ~{size / hardware.GIB:.1f} GB"
+                else:
+                    fit = "❔ open to check"
+                rows.append([f"{emoji} {label}", h["id"], modelinfo.type_label(m["type"]),
+                             maker, catalog.fmt_params(h.get("params")), fit,
+                             catalog.fmt_count(h["downloads"]), str(h["likes"])])
+                if h["id"] == selected:
+                    sel = i
+            return _styled(rows, REPO_HEADERS, sel)
+
         def _file_rows(rstate, n_ctx):
             proj = rstate.get("projector")
             extra = proj[1] if proj else 0
@@ -318,6 +348,11 @@ def build_app(engine):
                 rows.append([quant, size_txt, f"{emoji} {label}", key])
             return rows
 
+        def _file_table(rstate, n_ctx, key):
+            order = rstate["order"]
+            return _styled(_file_rows(rstate, n_ctx), FILE_HEADERS,
+                           order.index(key) if key in order else None)
+
         def _selection(rstate, key, n_ctx):
             """Outputs for a chosen file: selected text, download button."""
             if not key:
@@ -327,8 +362,8 @@ def build_app(engine):
                     gr.update(value=f"⬇ Download {row[0]} ({row[1].split(' (')[0]})",
                               interactive=True))
 
-        def do_search(query):
-            """Outputs: search message, repo table, ids, then clears the file area."""
+        def do_search(query, n_ctx):
+            """Outputs: search message, repo table, search state, then the file area."""
             cleared = ("", "", gr.update(value=None, visible=False),   # card, message, table
                        gr.update(visible=False), {}, None, "",             # projector, state, key, text
                        gr.update(value="Download", interactive=False))
@@ -339,31 +374,27 @@ def build_app(engine):
             if not hits:
                 return ("No GGUF repos found — try fewer or different words.",
                         gr.update(visible=False), []) + cleared
-            rows = []
-            for h in hits:
-                m = h["meta"]
-                label, emoji, _ = modelinfo.LEVELS[m["level"]]
-                maker = m["maker"] + ("?" if m.get("maker_guessed") else "")
-                rows.append([f"{emoji} {label}", h["id"], modelinfo.type_label(m["type"]),
-                             maker, catalog.fmt_count(h["downloads"]), str(h["likes"])])
-            return ((f"{len(hits)} repositories found.", gr.update(value=rows, visible=True),
-                     [h["id"] for h in hits]) + cleared)
+            note = (f"{len(hits)} repositories found. The fit column estimates the "
+                    "**Q4_K_M** file from the parameter count; open a repo for exact sizes.")
+            return ((note, gr.update(value=_repo_table(hits, n_ctx), visible=True), hits)
+                    + cleared)
 
-        def on_repo_select(ids, n_ctx, evt: gr.SelectData):
-            """Outputs: card, files message, files table, projector box, repo state,
-            selected key, selected text, download button."""
-            repo = _clicked(evt, ids, REPO_ID_COL)
+        def on_repo_select(hits, n_ctx, evt: gr.SelectData):
+            """Outputs: repo table, then the file area (card, files message, files table,
+            projector box, repo state, selected key, selected text, download button)."""
+            repo = _clicked(evt, [h["id"] for h in hits], REPO_ID_COL)
             nothing = ("", "", gr.update(value=None, visible=False), gr.update(visible=False),
                        {}, None, "", gr.update(value="Download", interactive=False))
             if not repo:
-                return nothing
+                return (gr.update(),) + nothing
+            table = _repo_table(hits, n_ctx, selected=repo)
             try:
                 vs, projectors, meta = catalog.repo_details(repo)
             except Exception as e:
-                return ("", f"❌ Couldn't list files of `{repo}`: {e}") + nothing[2:]
+                return (table, "", f"❌ Couldn't list files of `{repo}`: {e}") + nothing[2:]
             card = modelinfo.card_html(meta)
             if not vs:
-                return (card, "No GGUF files in this repo.") + nothing[2:]
+                return (table, card, "No GGUF files in this repo.") + nothing[2:]
             rstate = {"repo": repo, "meta": meta, "order": [v.key for v in vs],
                       "files": {v.key: v.files for v in vs},
                       "sizes": {v.key: v.size for v in vs},
@@ -380,22 +411,26 @@ def build_app(engine):
             else:
                 proj = gr.update(visible=False, value=False)
             sel_text, btn = _selection(rstate, best, n_ctx)
-            return (card, f"**{repo}**: {len(rows)} files", gr.update(value=rows, visible=True),
+            return (table, card, f"**{repo}**: {len(rows)} files",
+                    gr.update(value=_file_table(rstate, n_ctx, best), visible=True),
                     proj, rstate, best, sel_text, btn)
 
         def on_file_select(rstate, n_ctx, evt: gr.SelectData):
+            """Outputs: files table, selected key, selected text, download button."""
             key = _clicked(evt, (rstate or {}).get("order", []), FILE_KEY_COL)
             if not key:
-                return gr.update(), gr.update(), gr.update()
+                return gr.update(), gr.update(), gr.update(), gr.update()
             sel_text, btn = _selection(rstate, key, n_ctx)
-            return key, sel_text, btn
+            return gr.update(value=_file_table(rstate, n_ctx, key)), key, sel_text, btn
 
-        def on_ctx_change(rstate, key, n_ctx):
-            """Re-rate the files' fit when the context length changes."""
+        def on_ctx_change(hits, rstate, key, n_ctx):
+            """Re-rate fit in both tables when the context length changes."""
+            repo_upd = (gr.update(value=_repo_table(hits, n_ctx, (rstate or {}).get("repo")))
+                        if hits else gr.update())
             if not rstate:
-                return gr.update(), gr.update(), gr.update()
+                return repo_upd, gr.update(), gr.update(), gr.update()
             sel_text, btn = _selection(rstate, key, n_ctx)
-            return gr.update(value=_file_rows(rstate, n_ctx)), sel_text, btn
+            return repo_upd, gr.update(value=_file_table(rstate, n_ctx, key)), sel_text, btn
 
         def do_download(rstate, key, with_projector, progress=gr.Progress(track_tqdm=True)):
             if not rstate or key not in rstate.get("files", {}):
@@ -417,13 +452,13 @@ def build_app(engine):
 
         file_area = [repo_card, files_md, files_table, projector_cb, repo_state,
                      selected_key, selected_md, download_btn]
-        gr.on([search_btn.click, search_tb.submit], do_search, search_tb,
-              [search_md, repo_table, search_ids] + file_area)
-        repo_table.select(on_repo_select, [search_ids, ctx], file_area)
+        gr.on([search_btn.click, search_tb.submit], do_search, [search_tb, ctx],
+              [search_md, repo_table, search_state] + file_area)
+        repo_table.select(on_repo_select, [search_state, ctx], [repo_table] + file_area)
         files_table.select(on_file_select, [repo_state, ctx],
-                           [selected_key, selected_md, download_btn])
-        ctx.change(on_ctx_change, [repo_state, selected_key, ctx],
-                   [files_table, selected_md, download_btn])
+                           [files_table, selected_key, selected_md, download_btn])
+        ctx.change(on_ctx_change, [search_state, repo_state, selected_key, ctx],
+                   [repo_table, files_table, selected_md, download_btn])
         download_btn.click(do_download, [repo_state, selected_key, projector_cb],
                            [download_md, model_dd])
 

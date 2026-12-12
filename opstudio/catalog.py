@@ -50,14 +50,33 @@ def search(query, limit=30):
     """
     kwargs = dict(search=(query or "").strip() or None, filter="gguf",
                   sort="downloads", limit=limit)
-    try:
-        models = list(_api.list_models(direction=-1, **kwargs))
-    except TypeError:         # newer huggingface_hub dropped `direction`
-        models = list(_api.list_models(**kwargs))
+    # "gguf" adds the parameter count, used to estimate size before opening a repo
+    expand = ["downloads", "likes", "tags", "pipeline_tag", "gguf"]
+    models = None
+    for extra in ({"direction": -1, "expand": expand}, {"expand": expand},
+                  {"direction": -1}, {}):     # older/newer huggingface_hub signatures
+        try:
+            models = list(_api.list_models(**extra, **kwargs))
+            break
+        except TypeError:
+            continue
     models.sort(key=lambda m: getattr(m, "downloads", 0) or 0, reverse=True)
     return [{"id": m.id, "downloads": getattr(m, "downloads", 0) or 0,
-             "likes": getattr(m, "likes", 0) or 0, "meta": modelinfo.from_hf(m)}
+             "likes": getattr(m, "likes", 0) or 0, "params": _params(m),
+             "meta": modelinfo.from_hf(m)}
             for m in models]
+
+
+def _params(m):
+    g = getattr(m, "gguf", None)
+    total = g.get("total") if isinstance(g, dict) else getattr(g, "total", None)
+    return total if isinstance(total, (int, float)) and total > 0 else None
+
+
+def fmt_params(n):
+    if not n:
+        return "?"
+    return f"{n / 1e9:.1f}B" if n >= 1e9 else f"{n / 1e6:.0f}M"
 
 
 def _sibling_size(s):
