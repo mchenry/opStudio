@@ -139,6 +139,9 @@ Model info is saved as `opstudio-meta.json` next to each download, so the Chat
 tab can show it offline. Models downloaded before this feature get their info
 fetched the first time you select them.
 
+By default the Discover tab shows **only ✅ trusted sources**; untick
+“Show only trusted sources” to see everything, with its rating.
+
 ## Chatting about images
 
 1. On **Discover**, search for a vision model, e.g. `gemma-3 12b` or `qwen2.5-vl 7b`.

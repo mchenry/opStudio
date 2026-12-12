@@ -176,6 +176,8 @@ def build_app(engine):
                 search_tb = gr.Textbox(label="Search", scale=5,
                                        placeholder="e.g. qwen3 8b, gemma-3 12b, qwen2.5-vl 7b")
                 search_btn = gr.Button("Search", variant="primary", scale=1)
+            trusted_cb = gr.Checkbox(value=True, label="Show only ✅ trusted sources "
+                                     "(the model's maker, or a well-known converter of the original)")
             search_md = gr.Markdown()
             repo_table = gr.Dataframe(
                 headers=REPO_HEADERS, datatype=["str"] * len(REPO_HEADERS),
@@ -191,7 +193,8 @@ def build_app(engine):
             selected_md = gr.Markdown()
             download_btn = gr.Button("Download", variant="primary", interactive=False)
             download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
-            search_state = gr.State([])    # search hits in table order
+            search_state = gr.State([])    # search hits shown, in table order
+            all_hits = gr.State([])        # every hit, before the trusted-only filter
             selected_key = gr.State(None)  # chosen file (variant key)
 
         # ----- chat tab handlers -----
@@ -362,22 +365,38 @@ def build_app(engine):
                     gr.update(value=f"⬇ Download {row[0]} ({row[1].split(' (')[0]})",
                               interactive=True))
 
-        def do_search(query, n_ctx):
-            """Outputs: search message, repo table, search state, then the file area."""
+        def _filtered(hits, only_trusted, n_ctx, selected=None):
+            """Outputs: message, repo table, shown hits."""
+            shown = [h for h in hits if h["meta"]["level"] == "trusted"] if only_trusted else hits
+            hidden = len(hits) - len(shown)
+            note = f"{len(shown)} repositories shown"
+            if hidden:
+                note += f" ({hidden} hidden: not from a trusted source)"
+            if not shown:
+                return (note + ". Untick “Show only trusted sources” to see them.",
+                        gr.update(visible=False), [])
+            note += (". The fit column estimates the **Q4_K_M** file from the parameter "
+                     "count; open a repo for exact sizes.")
+            return note, gr.update(value=_repo_table(shown, n_ctx, selected), visible=True), shown
+
+        def on_trusted_toggle(hits, only_trusted, n_ctx, rstate):
+            if not hits:
+                return gr.update(), gr.update(), gr.update()
+            return _filtered(hits, only_trusted, n_ctx, (rstate or {}).get("repo"))
+
+        def do_search(query, n_ctx, only_trusted):
+            """Outputs: message, repo table, shown hits, all hits, then the file area."""
             cleared = ("", "", gr.update(value=None, visible=False),   # card, message, table
                        gr.update(visible=False), {}, None, "",             # projector, state, key, text
                        gr.update(value="Download", interactive=False))
             try:
-                hits = catalog.search(query)
+                hits = catalog.search(query, limit=50)
             except Exception as e:
-                return (f"❌ Search failed: {e}", gr.update(visible=False), []) + cleared
+                return (f"❌ Search failed: {e}", gr.update(visible=False), [], []) + cleared
             if not hits:
                 return ("No GGUF repos found — try fewer or different words.",
-                        gr.update(visible=False), []) + cleared
-            note = (f"{len(hits)} repositories found. The fit column estimates the "
-                    "**Q4_K_M** file from the parameter count; open a repo for exact sizes.")
-            return ((note, gr.update(value=_repo_table(hits, n_ctx), visible=True), hits)
-                    + cleared)
+                        gr.update(visible=False), [], []) + cleared
+            return _filtered(hits, only_trusted, n_ctx) + (hits,) + cleared
 
         def on_repo_select(hits, n_ctx, evt: gr.SelectData):
             """Outputs: repo table, then the file area (card, files message, files table,
@@ -452,8 +471,10 @@ def build_app(engine):
 
         file_area = [repo_card, files_md, files_table, projector_cb, repo_state,
                      selected_key, selected_md, download_btn]
-        gr.on([search_btn.click, search_tb.submit], do_search, [search_tb, ctx],
-              [search_md, repo_table, search_state] + file_area)
+        gr.on([search_btn.click, search_tb.submit], do_search, [search_tb, ctx, trusted_cb],
+              [search_md, repo_table, search_state, all_hits] + file_area)
+        trusted_cb.change(on_trusted_toggle, [all_hits, trusted_cb, ctx, repo_state],
+                          [search_md, repo_table, search_state])
         repo_table.select(on_repo_select, [search_state, ctx], [repo_table] + file_area)
         files_table.select(on_file_select, [repo_state, ctx],
                            [files_table, selected_key, selected_md, download_btn])
