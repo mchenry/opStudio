@@ -14,6 +14,7 @@ from pathlib import Path
 import gradio as gr
 
 from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, modelinfo, paths, version
+from . import progress as progress_mod
 
 GR_MAJOR = int(gr.__version__.split(".")[0])
 CHATBOT_KW = {"type": "messages"} if GR_MAJOR < 6 else {}
@@ -241,6 +242,16 @@ def to_display(conv):
 
 # ---------- the app ----------
 
+
+def _relay(gen, wrap):
+    """Yield wrap(message) for each progress message of `gen`; return gen's result."""
+    while True:
+        try:
+            msg = next(gen)
+        except StopIteration as stop:
+            return stop.value
+        yield wrap(msg)
+
 def build_app(engine, images=None):
     gpu = hardware.detect_gpu()
     images = images or imagegen.ImageEngine()
@@ -316,39 +327,6 @@ def build_app(engine, images=None):
                         stop_btn = gr.Button("Stop", scale=1)
                     stats_md = gr.Markdown()
 
-        with gr.Tab("Discover"):
-            gr.Markdown(
-                "Search Hugging Face for **GGUF** models. Repos from `unsloth`, `bartowski`, "
-                "`lmstudio-community` and the model makers themselves are reliable sources. "
-                "Each repo holds the same model in several sizes (quantizations): opStudio "
-                "picks the **best file for you**, the highest quality that fits fully on your "
-                "GPU at the context length set on the Chat tab (Q8 > Q6 > Q5 > Q4 > Q3).\n\n"
-                "**Vision models** (e.g. Gemma 3, Qwen-VL, Mistral Small) come with an "
-                "`mmproj` vision projector; it's downloaded with the model so you can chat "
-                "about images.\n\n"
-                + SAFETY_LEGEND)
-            with gr.Row():
-                search_tb = gr.Textbox(label="Search", scale=5,
-                                       placeholder="e.g. qwen3 8b, gemma-3 12b, qwen2.5-vl 7b")
-                search_btn = gr.Button("Search", variant="primary", scale=1)
-            trusted_cb = gr.Checkbox(value=True, label="Show only ✅ trusted sources "
-                                     "(the model's maker, or a well-known converter of the original)")
-            search_md = gr.Markdown()
-            # No frame, no padding, no height limit: the page itself scrolls, not the table.
-            repo_table = gr.HTML(visible=False, elem_id="ops-repo-table", container=False,
-                                 padding=False)
-            # Row clicks arrive here from PICK_ROW_JS: "<repo id>|<timestamp>". In the page
-            # but not shown ("hidden"), so the script can find it.
-            repo_pick = gr.Textbox(visible="hidden", elem_id="ops-repo-pick")
-            repo_card = gr.HTML()
-            projector_cb = gr.Checkbox(value=True, visible=False)
-            selected_md = gr.Markdown()
-            download_btn = gr.Button("Download", variant="primary", interactive=False)
-            download_answer = gr.Textbox(visible=False)   # the confirm dialog's yes/no
-            download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
-            search_state = gr.State([])    # search hits shown, in table order
-            all_hits = gr.State([])        # every hit, before the trusted-only filter
-
         with gr.Tab("Image"):
             img_engine_md = gr.Markdown(images.describe())
             with gr.Row():
@@ -395,6 +373,39 @@ def build_app(engine, images=None):
                     img_gallery = gr.Gallery(label="This session", columns=6, height=180)
                     gr.Markdown(f"Pictures are saved in `{paths.IMAGES}`")
             img_session = gr.State([])     # paths of pictures made this session, newest first
+
+        with gr.Tab("Discover"):
+            gr.Markdown(
+                "Search Hugging Face for **GGUF** models. Repos from `unsloth`, `bartowski`, "
+                "`lmstudio-community` and the model makers themselves are reliable sources. "
+                "Each repo holds the same model in several sizes (quantizations): opStudio "
+                "picks the **best file for you**, the highest quality that fits fully on your "
+                "GPU at the context length set on the Chat tab (Q8 > Q6 > Q5 > Q4 > Q3).\n\n"
+                "**Vision models** (e.g. Gemma 3, Qwen-VL, Mistral Small) come with an "
+                "`mmproj` vision projector; it's downloaded with the model so you can chat "
+                "about images.\n\n"
+                + SAFETY_LEGEND)
+            with gr.Row():
+                search_tb = gr.Textbox(label="Search", scale=5,
+                                       placeholder="e.g. qwen3 8b, gemma-3 12b, qwen2.5-vl 7b")
+                search_btn = gr.Button("Search", variant="primary", scale=1)
+            trusted_cb = gr.Checkbox(value=True, label="Show only ✅ trusted sources "
+                                     "(the model's maker, or a well-known converter of the original)")
+            search_md = gr.Markdown()
+            # No frame, no padding, no height limit: the page itself scrolls, not the table.
+            repo_table = gr.HTML(visible=False, elem_id="ops-repo-table", container=False,
+                                 padding=False)
+            # Row clicks arrive here from PICK_ROW_JS: "<repo id>|<timestamp>". In the page
+            # but not shown ("hidden"), so the script can find it.
+            repo_pick = gr.Textbox(visible="hidden", elem_id="ops-repo-pick")
+            repo_card = gr.HTML()
+            projector_cb = gr.Checkbox(value=True, visible=False)
+            selected_md = gr.Markdown()
+            download_btn = gr.Button("Download", variant="primary", interactive=False)
+            download_answer = gr.Textbox(visible=False)   # the confirm dialog's yes/no
+            download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
+            search_state = gr.State([])    # search hits shown, in table order
+            all_hits = gr.State([])        # every hit, before the trusted-only filter
 
         # ----- chat tab handlers -----
 
@@ -761,8 +772,7 @@ def build_app(engine, images=None):
             sel_text, btn = _selection(rstate, n_ctx, with_projector)
             return repo_upd, rstate, sel_text, btn
 
-        def do_download(answer, rstate, with_projector, n_ctx,
-                        progress=gr.Progress(track_tqdm=True)):
+        def do_download(answer, rstate, with_projector, n_ctx):
             """Runs after the browser's confirm dialog; does nothing unless it said yes.
 
             Outputs: download message, Chat tab model list, Download button (busy while
@@ -780,18 +790,28 @@ def build_app(engine, images=None):
             parts = imagegen.missing_parts(kit) if kit else []
             also = (" and the parts it needs (" + ", ".join(p.label for p in parts) + ")"
                     if parts else "")
-            yield (f"⬇ Downloading `{key}`{also} from Hugging Face… big files take a while; "
-                   "the bar shows how far along it is. You can keep using the other tabs "
-                   "meanwhile.",
+            files = rstate["files"][key]
+            total = rstate["sizes"][key] + (rstate["projector"][1] if projector else 0) \
+                + sum(int(p.gb * 1e9) for p in parts)
+            prog = progress_mod.Progress(total, len(files) + bool(projector) + len(parts))
+            yield (f"⬇ Downloading `{key}`{also} from Hugging Face… You can keep using the "
+                   "other tabs meanwhile.",
                    gr.update(), gr.update(value="⏳ Downloading…", interactive=False),
                    gr.update())
+            if kit:
+                work = lambda: imagegen.download_model(repo, files, kit, rstate.get("meta"),
+                                                       progress=prog)
+            else:
+                work = lambda: catalog.download(repo, files, projector, rstate.get("meta"),
+                                                progress=prog)
             try:
-                if kit:
-                    path = imagegen.download_model(repo, rstate["files"][key], kit,
-                                                   rstate.get("meta"))
-                else:
-                    path = catalog.download(repo, rstate["files"][key], projector,
-                                            rstate.get("meta"))
+                path = yield from _relay(
+                    progress_mod.watch(work, prog),
+                    lambda msg: (msg + "\n\nYou can keep using the other tabs meanwhile.",
+                                 gr.update(),
+                                 gr.update(value=f"⏳ Downloading… {prog.percent()}%",
+                                           interactive=False),
+                                 gr.update()))
             except Exception as e:
                 hint = ""
                 if "gated" in str(e).lower() or "401" in str(e) or "403" in str(e):
@@ -834,7 +854,7 @@ def build_app(engine, images=None):
         def _engine_ui():
             return images.describe(), gr.update(visible=not images.installed)
 
-        def do_setup(answer, progress=gr.Progress()):
+        def do_setup(answer):
             """Outputs: setup message, engine line, setup button."""
             if not str(answer or "").startswith("yes"):
                 yield gr.update(), gr.update(), gr.update()
@@ -846,12 +866,14 @@ def build_app(engine, images=None):
             images.installing = True
             yield ("⬇ Downloading stable-diffusion.cpp from GitHub… this can take a few "
                    "minutes.", gr.update(), gr.update(value="⏳ Setting up…", interactive=False))
+            prog = progress_mod.Progress()
             try:
-                def show(done, total, label):
-                    if total:
-                        progress(done / total, desc=f"{label}: {done / 1e6:.0f} of "
-                                                    f"{total / 1e6:.0f} MB")
-                fetch_sd.install(show)
+                yield from _relay(
+                    progress_mod.watch(lambda: fetch_sd.install(prog.set), prog,
+                                       "Downloading stable-diffusion.cpp"),
+                    lambda msg: (msg, gr.update(),
+                                 gr.update(value=f"⏳ Setting up… {prog.percent()}%",
+                                           interactive=False)))
             except Exception as e:
                 gr.Warning("Setting up image generation failed: see the details.")
                 yield (f"❌ Setup failed:\n\n```\n{e}\n```", images.describe(),
@@ -887,7 +909,7 @@ def build_app(engine, images=None):
                     gr.update(value=kit.size), gr.update(value=kit.size), steps,
                     gr.update(value=kit.cfg))
 
-        def do_parts(path, progress=gr.Progress(track_tqdm=True)):
+        def do_parts(path):
             """Outputs: info text, missing-parts button, image model list."""
             kit = imagegen.kit_of(path) if path else None
             if kit is None:
@@ -895,9 +917,14 @@ def build_app(engine, images=None):
             missing = imagegen.missing_parts(kit)
             yield ("⬇ Downloading " + ", ".join(p.label for p in missing) + "…",
                    gr.update(interactive=False), gr.update())
-            try:
+            prog = progress_mod.Progress(sum(int(p.gb * 1e9) for p in missing), len(missing))
+
+            def work():
                 for part in missing:
-                    imagegen.download_part(part)
+                    imagegen.download_part(part, prog)
+            try:
+                yield from _relay(progress_mod.watch(work, prog),
+                                  lambda msg: (msg, gr.update(interactive=False), gr.update()))
             except Exception as e:
                 gr.Warning("Downloading the parts failed: see the details.")
                 yield (f"❌ Download failed: {e}", gr.update(interactive=True), gr.update())

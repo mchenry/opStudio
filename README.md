@@ -36,6 +36,7 @@ Without a console window:
   (closing the browser tab leaves it running in the background);
 - launching it again while it's running just reopens the browser tab;
 - output goes to `logs\opstudio.log`, and startup errors appear in a pop-up.
+- if it ever gets stuck in the background, double-click `stop-opStudio.bat`.
 
 `start.bat` still runs it in a console window, which is handy for troubleshooting.
 
@@ -72,7 +73,7 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 
 | File | Role |
 |---|---|
-| `opstudio/app.py` | Gradio UI: Chat, Discover and Image tabs |
+| `opstudio/app.py` | Gradio UI: Chat, Image and Discover tabs |
 | `opstudio/engine.py` | Starts/stops `llama-server` and streams replies from it; optional in-process `llama-cpp-python` backend |
 | `opstudio/catalog.py` | Hugging Face search, quantization listing, downloads, local model library |
 | `opstudio/hardware.py` | GPU detection via `nvidia-smi` and the VRAM-fit estimate |
@@ -268,13 +269,17 @@ other families show as "can't run yet"; the list is `KITS` in
 - **Still seeing an old version after `git pull`:** the page header shows the
   version that's running (e.g. `version 3bf84cb`). Starting opStudio while an older
   copy is running asks whether to stop it and start the new one.
-- **opStudio seems stuck, or a folder can't be deleted because it's in use:**
-  opStudio runs windowless as `pythonw.exe`, which Task Manager's Processes tab
-  hides under "Background processes" as "Python". Open Task Manager → **Details**,
-  and end `pythonw.exe`, `llama-server.exe` and `sd-server.exe`, or run:
+- **opStudio seems stuck, `git pull` fails, or a folder can't be deleted because
+  it's in use:** double-click **`stop-opStudio.bat`** in the opStudio folder. It
+  ends opStudio (found by its command line, since windowless it's just
+  `pythonw.exe`, hidden under "Background processes" in Task Manager) and any
+  `llama-server` / `sd-server` running from opStudio's `bin` folder, then checks
+  opStudio's ports and tells you if anything is still using them. It never ends
+  other programs. To do it by hand, find the process on the port and end it:
 
   ```bat
-  taskkill /f /im pythonw.exe /im llama-server.exe /im sd-server.exe
+  netstat -ano | findstr :7860
+  taskkill /f /t /pid NUMBER
   ```
 
   On Windows the engines are tied to opStudio, so they stop when it does, even

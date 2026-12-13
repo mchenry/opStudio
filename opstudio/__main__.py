@@ -183,9 +183,9 @@ def _handle_running(host, port, url, open_browser):
     _stop_process(pid)
     if not _wait_until_free(host, port):
         raise RuntimeError(
-            f"Couldn't stop the old opStudio (process {pid}). End pythonw.exe, "
-            "llama-server.exe and sd-server.exe in Task Manager (Details tab), or run:\n"
-            "taskkill /f /im pythonw.exe /im llama-server.exe /im sd-server.exe")
+            f"Couldn't stop the old opStudio (process {pid}). Double-click "
+            "stop-opStudio.bat in the opStudio folder, or run:\n"
+            f"taskkill /f /t /pid {pid}")
     return True
 
 

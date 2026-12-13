@@ -9,6 +9,7 @@ from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
 
 from . import hardware, modelinfo, paths
+from . import progress as progress_mod
 from .hardware import GIB
 
 META_FILE = "opstudio-meta.json"   # cached model info saved next to each download
@@ -200,20 +201,20 @@ def repo_dir(repo_id):
     return paths.MODELS / repo_id.replace("/", "__")
 
 
-def download(repo_id, files, projector=None, meta=None):
+def download(repo_id, files, projector=None, meta=None, progress=None):
     """Download every file of a variant (plus an optional vision projector).
 
     Saves the model's info next to it for the Chat tab. Returns the path to
-    load (first shard).
+    load (first shard). `progress` (a progress.Progress) counts the bytes.
     """
     dest = repo_dir(repo_id)
     if meta:
         dest.mkdir(parents=True, exist_ok=True)
         (dest / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     for f in files:
-        hf_hub_download(repo_id, f, local_dir=dest)
+        progress_mod.fetch(hf_hub_download, repo_id, f, dest, progress)
     if projector:
-        hf_hub_download(repo_id, projector, local_dir=dest)
+        progress_mod.fetch(hf_hub_download, repo_id, projector, dest, progress)
     return str((dest / sorted(files)[0]).resolve())
 
 

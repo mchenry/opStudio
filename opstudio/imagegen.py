@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 
 from . import fetch_sd, imagekits, paths, winjob
+from . import progress as progress_mod
 from .hardware import GIB, no_window
 
 DIFFUSION = "diffusion_models"
@@ -73,28 +74,29 @@ def kit_of(model_path):
     return imagekits.kit_for(meta.get("repo"), meta.get("base"), p.name)
 
 
-def download_model(repo_id, files, kit, meta=None):
+def download_model(repo_id, files, kit, meta=None, progress=None):
     """Download a diffusion model plus any companion parts not already here.
 
-    Returns the path of the model file."""
+    Returns the path of the model file. `progress` (a progress.Progress) counts bytes."""
     from huggingface_hub import hf_hub_download     # imported here: optional for tests
     dest = repo_dir(repo_id)
     dest.mkdir(parents=True, exist_ok=True)
     if meta:
         (dest / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     for f in files:
-        hf_hub_download(repo_id, f, local_dir=dest)
+        progress_mod.fetch(hf_hub_download, repo_id, f, dest, progress)
     for part in missing_parts(kit):
-        download_part(part)
+        download_part(part, progress)
     return str((dest / sorted(files)[0]).resolve())
 
 
-def download_part(part):
+def download_part(part, progress=None):
     """Fetch one companion file into image-models/<category>/."""
     from huggingface_hub import hf_hub_download
     folder = paths.IMAGE_MODELS / part.category
     folder.mkdir(parents=True, exist_ok=True)
-    got = Path(hf_hub_download(part.repo, part.file, local_dir=folder / ".staging"))
+    got = Path(progress_mod.fetch(hf_hub_download, part.repo, part.file, folder / ".staging",
+                                  progress))
     final = part_path(part)
     os.replace(got, final)          # repo subfolders (vae/, split_files/) flattened
 
