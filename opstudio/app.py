@@ -27,9 +27,16 @@ CSS = """
 .row-pick td.cell-selected { --ring-color: transparent !important; box-shadow: none !important; }
 .row-pick td.flash { animation: none !important; }
 .row-pick .selection-button { display: none !important; }
+/* Fit the table to the page width: wrap long names inside cells instead of a
+   horizontal scroll bar. */
+.row-pick table { width: 100% !important; table-layout: fixed !important; }
+.row-pick td, .row-pick th { overflow-wrap: anywhere; }
+.row-pick .table-wrap { overflow-x: hidden !important; }
 """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
+# Share of the table width per column (sums to 100%), so it never needs a scroll bar.
+REPO_WIDTHS = ["4%", "25%", "9%", "10%", "7%", "13%", "12%", "5%", "8%", "7%"]
 REPO_ID_COL = 1
 # Quit feedback in the browser: cover the page at once, then say when it has stopped
 # (the server is gone afterwards, so the page can't update itself any more).
@@ -307,6 +314,8 @@ def build_app(engine, images=None):
             repo_table = gr.Dataframe(
                 headers=REPO_HEADERS, datatype=["str"] * len(REPO_HEADERS),
                 interactive=False, wrap=True, visible=False, elem_classes=["row-pick"],
+                max_height=100_000,   # show every row; no inner scroll bar
+                column_widths=REPO_WIDTHS,
                 label="Most downloaded first: click a row to download it")
             repo_card = gr.HTML()
             projector_cb = gr.Checkbox(value=True, visible=False)

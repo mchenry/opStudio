@@ -55,7 +55,8 @@ start.bat
 
 A browser tab opens at <http://127.0.0.1:7860>. Go to **Discover**, search for
 something like `qwen3 8b`, click a row (opStudio picks the best file for your
-GPU), download it, then **Load** it on the **Chat** tab.
+GPU), download it, then **Load** it on the **Chat** tab. To make pictures, see
+[Generating images](#generating-images).
 
 Update llama.cpp later with `setup.bat --force`.
 
@@ -175,21 +176,67 @@ project of llama.cpp. opStudio runs its `sd-server` the same way it runs
 `llama-server`: as a separate process, local only, started the first time you
 press Generate and stopped when you quit.
 
-1. On the **Image** tab, press **⬇ Set up image generation** once. It downloads the
-   official stable-diffusion.cpp build for your computer into `bin\sd.cpp\`: the
-   CUDA 12 build on Windows with an NVIDIA GPU (about 1 GB with its CUDA runtime),
-   Vulkan on Linux, Metal on Apple Silicon (about 50 MB), or a CPU build.
-   (`python -m opstudio.fetch_sd --force` updates it later.)
-2. On **Discover**, search for an image model, e.g. `qwen-image-2.1-turbo` or
-   `z-image-turbo`. Image models opStudio can run are marked **🎨**. Unlike chat
-   models, an image GGUF holds only the diffusion model: it also needs a **text
-   encoder** (reads the prompt) and a **VAE** (turns the result into pixels).
-   opStudio downloads these with the model; they're shared by the models of a
-   family, so they download only once.
-3. Back on **Image**, pick the model, type a prompt and press **🎨 Generate**. A
-   live preview shows while it paints; finished pictures appear in the gallery and
-   are saved in `images\`. **More settings** has the negative prompt, size, steps,
-   CFG scale and seed (reuse a seed to repeat a picture).
+### Your first picture (step by step)
+
+The example uses Qwen-Image 2.1 Turbo, which fits a 10 GB card and is fast.
+
+1. **Install the image engine (once).**
+   - Open the **Image** tab and press **⬇ Set up image generation**.
+   - A dialog says what will be downloaded; press **OK**.
+   - opStudio downloads the official stable-diffusion.cpp build for your computer
+     into `bin\sd.cpp\`, with a progress bar:
+     - Windows with an NVIDIA GPU: the CUDA 12 build (about 1 GB with its CUDA runtime).
+     - Linux: Vulkan. Apple Silicon: Metal (about 50 MB). Otherwise: a CPU build.
+   - When it's done, the button disappears and the top of the tab shows the engine
+     version. To update it later, run `python -m opstudio.fetch_sd --force`.
+2. **Download an image model.**
+   - Open **Discover** and search for `qwen-image-2.1-turbo`.
+   - Image models opStudio can run show **🎨** next to the best file, e.g.
+     `Q8_0 🎨`, and a size such as `7.1 GB + 5.7 GB parts`.
+   - Click the row (unsloth's `Qwen-Image-2.1-Turbo-GGUF` is a good choice). The card
+     shows the model's info and safety rating.
+   - Press **⬇ Download Q8_0 (… + … parts)**. The dialog lists the extra parts it
+     will fetch; press **OK**.
+   - An image GGUF holds only the diffusion model. It also needs a **text encoder**
+     (reads your prompt) and a **VAE** (turns the result into pixels), which
+     opStudio downloads with it. For this model that's about 13 GB in total.
+     Parts are shared by models of the same family, so they download only once.
+   - Not finding it? Untick **Show only trusted sources** on Discover.
+3. **Pick the model.**
+   - Back on **Image**, choose it in **Image model**.
+   - The line below names the family, and opStudio sets that family's size, steps
+     and CFG. If it says parts are missing (e.g. an interrupted download), press
+     **⬇ Download missing parts**.
+4. **Free the GPU (recommended).** If a chat model is loaded, press **Unload** on
+   the **Chat** tab. Both work at once, but pictures come out slower and may run
+   out of memory.
+5. **Write a prompt and generate.**
+   - Type a description in **Prompt**, e.g. *a watercolor fox in a snowy forest at
+     dawn*, and press **🎨 Generate** (or Enter).
+   - The first picture takes longer, because the engine starts and loads the model.
+   - The status shows each stage ("Painting · step 4 of 8") and a live preview.
+   - **Stop** cancels the picture in progress.
+6. **Find your pictures.** The finished picture appears large, and in the
+   **This session** gallery below. Every picture is saved as a PNG in `images\`,
+   named with the time and seed, e.g. `20261213-142501-seed123456.png`.
+
+### Settings
+
+Open **More settings** to change:
+
+- **Negative prompt:** things to keep out of the picture, e.g. *blurry, text,
+  watermark*.
+- **Width / Height:** 1024 × 1024 by default, in steps of 64. Larger pictures need
+  more memory and time.
+- **Steps:** more steps add detail but take longer. Turbo models use a fixed number
+  (the slider is locked).
+- **CFG scale:** how strictly to follow the prompt. The families below want 1;
+  opStudio sets the right default when you pick a model.
+- **Seed:** −1 picks a random one. The status line and file name show the seed used;
+  type it back in with the same prompt and settings to repeat a picture, or change
+  the prompt slightly to make variations.
+
+### Supported families
 
 | Family | Text encoder + VAE (downloaded automatically) | Notes |
 |---|---|---|
