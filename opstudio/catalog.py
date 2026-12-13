@@ -1,12 +1,14 @@
 """Model discovery (Hugging Face), downloads, and the local model library."""
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download
 
-from . import modelinfo, paths
+from . import hardware, modelinfo, paths
 from .hardware import GIB
 
 META_FILE = "opstudio-meta.json"   # cached model info saved next to each download
@@ -138,6 +140,60 @@ def repo_details(repo_id):
     projectors.sort(key=lambda p: _projector_rank(p[0]))
     meta = modelinfo.from_hf(info, has_projector=bool(projectors))
     return sorted(groups.values(), key=lambda v: v.size), projectors, meta
+
+
+DETAILS_TTL = 600          # seconds to reuse a repo's file list
+_details_cache = {}        # repo id -> (time fetched, repo_details result)
+
+
+def repo_details_cached(repo_id):
+    """repo_details, reused for a few minutes (failures are not cached)."""
+    hit = _details_cache.get(repo_id)
+    if hit and time.time() - hit[0] < DETAILS_TTL:
+        return hit[1]
+    result = repo_details(repo_id)
+    _details_cache[repo_id] = (time.time(), result)
+    return result
+
+
+def details_many(repo_ids, workers=10):
+    """{repo id: repo_details result, or the exception if it failed}, fetched in parallel."""
+    def one(repo_id):
+        try:
+            return repo_id, repo_details_cached(repo_id)
+        except Exception as e:      # offline, gated, deleted: show it on that row only
+            return repo_id, e
+    ids = list(dict.fromkeys(repo_ids))
+    if not ids:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(ids))) as pool:
+        return dict(pool.map(one, ids))
+
+
+FLOAT_QUANTS = {"F16", "BF16", "F32"}            # unquantized: huge, barely better than Q8
+LOW_QUANT_RE = re.compile(r"^(I?Q1|I?Q2|TQ)", re.IGNORECASE)   # too lossy to pick for you
+
+
+def best_variant(variants, extra_bytes, n_ctx, gpu):
+    """The file to suggest: the highest-quality one that fits fully on the GPU.
+
+    "Highest quality" is the biggest file among the normal quants (Q3 to Q8):
+    unquantized F16/BF16 and very lossy Q1/Q2 files are only picked when a repo
+    has nothing else. If nothing fits, or there's no NVIDIA GPU to measure,
+    Q4_K_M (the usual sweet spot), else the smallest file. extra_bytes is the
+    vision projector, which shares the GPU with the model.
+    """
+    if not variants:
+        return None
+    normal = [v for v in variants if v.quant not in FLOAT_QUANTS] or list(variants)
+    good = [v for v in normal if not LOW_QUANT_RE.match(v.quant)] or normal
+    if gpu is not None:
+        fitting = [v for v in good if hardware.fit_badge(
+            hardware.estimate_need_gb(v.size + extra_bytes, n_ctx), gpu)[0] == "🟢"]
+        if fitting:
+            return max(fitting, key=lambda v: v.size)
+    q4 = [v for v in good if v.quant == "Q4_K_M"]
+    return min(q4 or good, key=lambda v: v.size)
 
 
 def repo_dir(repo_id):
