@@ -284,7 +284,7 @@ def card_html(meta, title=None):
                 '(not downloaded through opStudio, or Hugging Face was unreachable).</div>')
     label, _, rgb = LEVELS[meta["level"]]
     kind_label, runnable = TYPES.get(meta["type"], TYPES["other"])
-    if meta["type"] == "image-gen":
+    if meta["type"] in ("image-gen", "image-edit"):
         from .imagekits import kit_for          # here: keeps modelinfo import-light
         kit = kit_for(meta.get("repo"), meta.get("base"))
         if kit:

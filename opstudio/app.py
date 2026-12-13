@@ -254,6 +254,30 @@ def to_display(conv):
 # ---------- the app ----------
 
 
+
+REWORK, EDIT = "Rework it", "Edit it as instructed"
+PROMPT_HINT = "e.g. a watercolor fox in a snowy forest at dawn"
+EDIT_HINT = "What to change, e.g. make the sky stormy · remove the cup · turn it into a sketch"
+
+
+def _fit_size(width, height, area=1024 * 1024, multiple=64, lo=256, hi=2048):
+    """A width and height with the picture's shape, about `area` pixels, in steps of
+    `multiple` (what the sliders and every supported family accept)."""
+    if not width or not height:
+        return 1024, 1024
+    scale = (area / (width * height)) ** 0.5
+    fit = lambda v: int(max(lo, min(hi, round(v * scale / multiple) * multiple)))
+    return fit(width), fit(height)
+
+
+def _png_bytes(picture):
+    """A PIL picture as PNG bytes (keeps transparency; the engine accepts RGBA)."""
+    if picture is None:
+        return None
+    buf = io.BytesIO()
+    picture.save(buf, format="PNG")
+    return buf.getvalue()
+
 def _ask_then(dialog_js, n_inputs, picks=()):
     """JS for btn.click(handler, [answer_box, *inputs], js=...): show a confirm dialog
     in the browser, then run the handler with its answer ("yes:..."/"no:...") in place
@@ -368,6 +392,20 @@ def build_app(engine, images=None):
                              + imagekits.supported_names())
                     img_info_md = gr.Markdown()
                     parts_btn = gr.Button("⬇ Download missing parts", visible=False)
+                    img_src = gr.Image(
+                        label="Start from a picture (optional): upload, paste, or use ✏️ "
+                              "below a picture you made",
+                        type="pil", sources=["upload", "clipboard"], height=220)
+                    img_mode = gr.Radio(
+                        [REWORK, EDIT], value=REWORK, visible=False,
+                        label="What to do with the picture",
+                        info="Rework: repaint it in the prompt's direction. Edit: change "
+                             "just what you ask, keep the rest.")
+                    img_strength = gr.Slider(
+                        minimum=0.05, maximum=1.0, value=0.6, step=0.05, visible=False,
+                        label="Strength",
+                        info="How much to change: low stays close to the picture, high "
+                             "repaints most of it")
                     img_prompt = gr.Textbox(label="Prompt", lines=4,
                                             placeholder="e.g. a watercolor fox in a snowy "
                                                         "forest at dawn")
@@ -396,6 +434,8 @@ def build_app(engine, images=None):
                 with gr.Column(scale=2):
                     img_out = gr.Image(label="Picture", type="pil", interactive=False,
                                        height=620)
+                    use_btn = gr.Button("✏️ Edit or rework this picture", size="sm",
+                                        visible=False)
                     img_gallery = gr.Gallery(label="This session", columns=6, height=180)
                     gr.Markdown(f"Pictures are saved in `{paths.IMAGES}`")
             img_session = gr.State([])     # paths of pictures made this session, newest first
@@ -588,8 +628,8 @@ def build_app(engine, images=None):
             return (meta or {}).get("type") in ("image-gen", "image-edit")
 
         def _kit(meta):
-            """The image kit for an image-generation model opStudio can run, else None."""
-            if (meta or {}).get("type") != "image-gen":
+            """The image kit for an image model opStudio can run, else None."""
+            if (meta or {}).get("type") not in ("image-gen", "image-edit"):
                 return None
             return imagekits.kit_for(meta.get("repo"), meta.get("base"))
 
@@ -928,9 +968,17 @@ def build_app(engine, images=None):
             lines = [f"**{kit.name}** · sd.cpp recipe `{kit.recipe}`"]
             if kit.note:
                 lines.append(kit.note)
-            if missing:
+            lines.append("✏️ Can also edit a picture by instruction." if kit.edit else
+                         "Can rework a picture you give it, but not edit by instruction "
+                         f"(models that can: {imagekits.editing_names()}).")
+            needed = imagegen.missing_for(kit)
+            only_edit = [p for p in missing if p not in needed]
+            if needed:
                 lines.append("⚠️ Not downloaded yet: " + ", ".join(
-                    f"{p.label} ({p.gb:.1f} GB)" for p in missing))
+                    f"{p.label} ({p.gb:.1f} GB)" for p in needed))
+            if only_edit:
+                lines.append("To edit by instruction it also needs: " + ", ".join(
+                    f"{p.label} ({p.gb:.1f} GB)" for p in only_edit))
             steps = gr.update(value=kit.steps, interactive=not kit.fixed_steps,
                               info="Fixed by this model's schedule" if kit.fixed_steps
                               else "More steps: more detail, slower")
@@ -965,49 +1013,101 @@ def build_app(engine, images=None):
             info, btn = on_img_model(path)[:2]
             yield (info, btn, gr.update(choices=imagegen.installed_models(), value=path))
 
-        def do_generate(path, prompt, negative, width, height, steps, cfg, seed, session):
-            """Outputs: status, picture, gallery, session list, Generate button."""
+        def do_generate(path, prompt, negative, width, height, steps, cfg, seed, session,
+                        picture=None, mode=REWORK, strength=0.6):
+            """Outputs: status, picture, gallery, session list, Generate button, the
+            "edit this picture" button."""
             ready = gr.update(value="🎨 Generate", interactive=True)
             busy = gr.update(value="⏳ Generating…", interactive=False)
             session = list(session or [])
             if not images.installed:
                 gr.Warning("Set up image generation first (the button at the top).")
-                yield gr.update(), gr.update(), gr.update(), session, ready
+                yield gr.update(), gr.update(), gr.update(), session, ready, gr.update()
                 return
             if not path:
                 gr.Warning("Pick an image model first (download one on the Discover tab).")
-                yield gr.update(), gr.update(), gr.update(), session, ready
+                yield gr.update(), gr.update(), gr.update(), session, ready, gr.update()
                 return
+            editing = picture is not None and mode == EDIT
             if not (prompt or "").strip():
-                gr.Warning("Type a prompt first: describe the picture you want.")
-                yield gr.update(), gr.update(), gr.update(), session, ready
+                gr.Warning("Type what to change first." if editing else
+                           "Type a prompt first: describe the picture you want.")
+                yield gr.update(), gr.update(), gr.update(), session, ready, gr.update()
                 return
             note = ""
             if engine.loaded:
                 note = ("\n\nA chat model is loaded and using GPU memory, so this can be "
                         "slower. Unload it on the Chat tab to give the GPU to images.")
             first = "⏳ Starting the image engine…" if not images.running else "⏳ Starting…"
-            yield first + note, gr.update(), gr.update(), session, busy
+            what = ""
+            if picture is not None:
+                what = (" · editing your picture" if editing else
+                        f" · reworking your picture (strength {float(strength):.2f})")
+            yield first + what + note, gr.update(), gr.update(), session, busy, gr.update()
             try:
                 for ev in images.generate(path, prompt.strip(), negative, width, height,
-                                          steps, cfg, seed):
+                                          steps, cfg, seed, picture=_png_bytes(picture),
+                                          mode="edit" if editing else "rework",
+                                          strength=strength):
                     if ev.get("done"):
                         session = [ev["image"]] + session
                         gr.Info("✅ Picture ready.")
                         yield (f"✅ Done in {ev['elapsed_s']:.0f} s · seed {ev['seed']} · "
                                f"saved as `{Path(ev['image']).name}`",
-                               ev["image"], session, session, ready)
+                               ev["image"], session, session, ready,
+                               gr.update(visible=True))
                         return
                     pic = imagegen.preview_image(ev["preview"]) if ev.get("preview") else None
-                    yield (imagegen.describe_progress(ev) + note,
-                           pic if pic is not None else gr.update(), gr.update(), session, busy)
+                    yield (imagegen.describe_progress(ev) + what + note,
+                           pic if pic is not None else gr.update(), gr.update(), session, busy,
+                           gr.update())
             except Exception as e:
                 text = str(e)
                 if text == "Stopped.":
-                    yield "⏹ Stopped.", gr.update(), gr.update(), session, ready
+                    yield "⏹ Stopped.", gr.update(), gr.update(), session, ready, gr.update()
                     return
                 gr.Warning("The picture couldn't be made: see the details under Generate.")
-                yield (f"❌ {text}", gr.update(), gr.update(), session, ready)
+                yield (f"❌ {text}", gr.update(), gr.update(), session, ready, gr.update())
+
+        def _mode_updates(path, has_picture, mode):
+            """Mode choice, strength, prompt and CFG for the current model and picture."""
+            kit = imagegen.kit_of(path) if path else None
+            can_edit = bool(kit and kit.edit)
+            if mode == EDIT and not can_edit:
+                mode = REWORK
+            editing = has_picture and mode == EDIT
+            cfg = gr.update()
+            if kit:
+                cfg = gr.update(value=kit.edit_cfg if editing and kit.edit_cfg else kit.cfg)
+            return (gr.update(visible=has_picture, value=mode,
+                              choices=[REWORK, EDIT] if can_edit else [REWORK]),
+                    gr.update(visible=has_picture and mode == REWORK),
+                    gr.update(label="What to change" if editing else "Prompt",
+                              placeholder=EDIT_HINT if editing else PROMPT_HINT),
+                    cfg)
+
+        def on_img_src(picture, path, mode):
+            """A picture was added or removed. Outputs: mode, strength, prompt, CFG, width,
+            height."""
+            if picture is None:
+                kit = imagegen.kit_of(path) if path else None
+                size = kit.size if kit else 1024
+                return _mode_updates(path, False, mode) + (gr.update(value=size),
+                                                           gr.update(value=size))
+            w, h = _fit_size(*picture.size)
+            return _mode_updates(path, True, mode) + (gr.update(value=w), gr.update(value=h))
+
+        def on_img_mode(mode, picture, path):
+            """Outputs: mode, strength, prompt, CFG."""
+            return _mode_updates(path, picture is not None, mode)
+
+        def use_picture(picture, path):
+            """✏️ under the result: start from that picture. Outputs: the picture box and
+            the mode (Edit when the model can, else Rework)."""
+            if picture is None:
+                return gr.update(), gr.update()
+            kit = imagegen.kit_of(path) if path else None
+            return picture, gr.update(value=EDIT if kit and kit.edit else REWORK)
 
         def do_img_stop():
             if images.job_id:
@@ -1019,12 +1119,19 @@ def build_app(engine, images=None):
         setup_btn.click(do_setup, setup_answer, [setup_md, img_engine_md, setup_btn],
                         js=_ask_then(SETUP_CONFIRM_JS, 0))
         img_model_dd.change(on_img_model, img_model_dd,
-                            [img_info_md, parts_btn, img_w, img_h, img_steps, img_cfg])
+                            [img_info_md, parts_btn, img_w, img_h, img_steps, img_cfg]).then(
+            on_img_mode, [img_mode, img_src, img_model_dd],
+            [img_mode, img_strength, img_prompt, img_cfg])
+        img_src.change(on_img_src, [img_src, img_model_dd, img_mode],
+                       [img_mode, img_strength, img_prompt, img_cfg, img_w, img_h])
+        img_mode.change(on_img_mode, [img_mode, img_src, img_model_dd],
+                        [img_mode, img_strength, img_prompt, img_cfg])
+        use_btn.click(use_picture, [img_out, img_model_dd], [img_src, img_mode])
         parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])
         gr.on([gen_btn.click, img_prompt.submit], do_generate,
               [img_model_dd, img_prompt, img_negative, img_w, img_h, img_steps, img_cfg,
-               img_seed, img_session],
-              [img_status_md, img_out, img_gallery, img_session, gen_btn])
+               img_seed, img_session, img_src, img_mode, img_strength],
+              [img_status_md, img_out, img_gallery, img_session, gen_btn, use_btn])
         img_stop_btn.click(do_img_stop, None, None)
 
     return demo

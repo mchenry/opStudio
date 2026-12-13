@@ -8,6 +8,11 @@ and its Turbo version use the same text encoder and VAE, downloaded once.
 
 Every companion below is an ungated Hugging Face file, so no token is needed.
 Sizes are approximate (GB) and only used for messages.
+
+Every family can also rework a picture you give it (image-to-image, with a strength).
+Families with `edit=True` can also edit a picture by instruction ("make the sky
+stormy"); some need an extra part for that (`edit_parts`), e.g. Qwen-Image 2.1 needs
+its text encoder's vision projector to look at the picture.
 """
 import re
 from dataclasses import dataclass, field
@@ -40,6 +45,14 @@ class Kit:
     size_multiple: int = 64
     fixed_steps: bool = False    # the recipe's own sigma schedule decides the steps
     note: str = ""
+    edit: bool = False           # can edit a picture by instruction (sd-server ref_images)
+    edit_parts: tuple = field(default_factory=tuple)   # extra parts needed only to edit
+    edit_cfg: float = None       # CFG for editing, when it differs from generating
+    guidance: float = None       # FLUX "distilled guidance", when the family uses it
+
+    @property
+    def all_parts(self):
+        return tuple(self.parts) + tuple(self.edit_parts)
 
 
 QWEN_TE = Part("llm", "text_encoders", "Qwen/Qwen3-VL-8B-Instruct-GGUF",
@@ -54,26 +67,38 @@ CLIP_L = Part("clip_l", "text_encoders", "comfyanonymous/flux_text_encoders",
               "clip_l.safetensors", 0.25, "CLIP-L text encoder")
 T5XXL = Part("t5xxl", "text_encoders", "comfyanonymous/flux_text_encoders",
              "t5xxl_fp16.safetensors", 9.8, "T5-XXL text encoder")
+QWEN_VISION = Part("llm_vision", "text_encoders", "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+                   "mmproj-Qwen3VL-8B-Instruct-F16.gguf", 1.2,
+                   "Qwen3-VL vision projector")    # lets it see a picture to edit
 
 # Checked in order: put the more specific names first.
 KITS = (
     Kit("qwen-image-21-turbo", "Qwen-Image 2.1 Turbo", ("qwen-image-2.1-turbo",),
         (QWEN_TE, QWEN21_VAE), steps=8, cfg=1.0, size_multiple=32, fixed_steps=True,
-        note="Turbo paints in a fixed 8 steps."),
+        note="Turbo paints in a fixed 8 steps.",
+        edit=True, edit_parts=(QWEN_VISION,)),
     Kit("qwen-image-21", "Qwen-Image 2.1", ("qwen-image-2.1",),
-        (QWEN_TE, QWEN21_VAE), steps=20, cfg=1.0, size_multiple=32),
+        (QWEN_TE, QWEN21_VAE), steps=20, cfg=1.0, size_multiple=32,
+        edit=True, edit_parts=(QWEN_VISION,), edit_cfg=6.0),
     Kit("z-image-turbo", "Z-Image Turbo", ("z-image-turbo",),
         (QWEN3_4B_TE, FLUX_VAE), steps=9, cfg=1.0, size_multiple=16),
+    Kit("flux1-kontext", "FLUX.1 Kontext dev", ("flux.1-kontext", "flux1-kontext"),
+        (CLIP_L, T5XXL, FLUX_VAE), steps=20, cfg=1.0, size_multiple=16, guidance=2.5,
+        edit=True,
+        note="Made for editing pictures by instruction; it can also paint from a "
+             "prompt. Its T5 text encoder is large (about 10 GB): it runs from system RAM."),
     Kit("flux1-schnell", "FLUX.1 schnell", ("flux.1-schnell", "flux1-schnell"),
         (CLIP_L, T5XXL, FLUX_VAE), steps=4, cfg=1.0, size_multiple=16,
         note="Its T5 text encoder is large (about 10 GB): it runs from system RAM."),
     Kit("flux1-dev", "FLUX.1 dev", ("flux.1-dev", "flux1-dev"),
-        (CLIP_L, T5XXL, FLUX_VAE), steps=20, cfg=1.0, size_multiple=16,
+        (CLIP_L, T5XXL, FLUX_VAE), steps=20, cfg=1.0, size_multiple=16, guidance=3.5,
         note="Its T5 text encoder is large (about 10 GB): it runs from system RAM."),
 )
 
-# Variants that need extra inputs or different recipes (editing, control, LoRAs).
-EXCLUDE = ("edit", "kontext", "fill", "canny", "depth", "controlnet", "control-net",
+# Variants that need extra inputs or different recipes (other editing models, control,
+# LoRAs). FLUX.1 Kontext is supported above; Qwen-Image-Edit isn't (Qwen-Image 2.1
+# edits by itself).
+EXCLUDE = ("edit", "fill", "canny", "depth", "controlnet", "control-net",
            "lora", "inpaint", "redux", "layered", "ip-adapter")
 
 
@@ -99,3 +124,7 @@ def by_recipe(recipe):
 
 def supported_names():
     return ", ".join(k.name for k in KITS)
+
+
+def editing_names():
+    return ", ".join(k.name for k in KITS if k.edit)

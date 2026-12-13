@@ -39,7 +39,15 @@ def part_path(part):
 
 
 def missing_parts(kit):
-    return [p for p in kit.parts if not part_path(p).exists()]
+    """Everything this family still needs downloaded, editing parts included."""
+    return [p for p in kit.all_parts if not part_path(p).exists()]
+
+
+def missing_for(kit, editing=False):
+    """What one job needs that isn't here: painting needs kit.parts, editing by
+    instruction also kit.edit_parts."""
+    need = kit.all_parts if editing else kit.parts
+    return [p for p in need if not part_path(p).exists()]
 
 
 def missing_gb(kit):
@@ -59,7 +67,7 @@ def installed_models():
         if kit is None:
             continue
         size = p.stat().st_size / GIB
-        need = " · ⚠️ parts missing" if missing_parts(kit) else ""
+        need = " · ⚠️ parts missing" if missing_for(kit) else ""
         out.append((f"{kit.name} · {p.name} ({size:.1f} GB){need}", str(p.resolve())))
     return out
 
@@ -85,7 +93,7 @@ def download_model(repo_id, files, kit, meta=None, progress=None):
         (dest / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     for f in files:
         progress_mod.fetch(hf_hub_download, repo_id, f, dest, progress)
-    for part in missing_parts(kit):
+    for part in missing_parts(kit):          # editing parts too, so editing just works
         download_part(part, progress)
     return str((dest / sorted(files)[0]).resolve())
 
@@ -205,8 +213,12 @@ class ImageEngine:
         return out
 
     def generate(self, model_path, prompt, negative="", width=1024, height=1024,
-                 steps=20, cfg=1.0, seed=-1):
+                 steps=20, cfg=1.0, seed=-1, picture=None, mode="rework", strength=0.6):
         """Paint one image. Yields progress dicts; the last one has "image" (a file path).
+
+        With `picture` (PNG bytes): mode "rework" repaints it guided by the prompt
+        (image-to-image; `strength` 0..1 is how much changes), mode "edit" changes it
+        as the prompt instructs (families with kit.edit).
 
         {"stage", "detail", "completed", "total", "elapsed_s", "preview" (PNG bytes
         or None), "seed"} while working, then {"done": True, "image", "seed",
@@ -215,7 +227,12 @@ class ImageEngine:
         kit = kit_of(model_path)
         if kit is None:
             raise RuntimeError("opStudio doesn't know how to run this image model.")
-        missing = missing_parts(kit)
+        editing = bool(picture) and mode == "edit"
+        if editing and not kit.edit:
+            raise RuntimeError(f"{kit.name} can't edit by instruction; choose “Rework "
+                               f"it” instead, or a model that edits: "
+                               f"{imagekits.editing_names()}.")
+        missing = missing_for(kit, editing)
         if missing:
             raise RuntimeError("Some parts this model needs aren't downloaded yet: "
                                + ", ".join(p.label for p in missing)
@@ -230,7 +247,7 @@ class ImageEngine:
                                    "It must be inside opStudio's image-models folder.")
             return fid
         models = {"diffusion_model": file_id(model_path)}
-        for part in kit.parts:
+        for part in (kit.all_parts if editing else kit.parts):
             models[part.slot] = file_id(part_path(part))
         seed = int(seed)
         if seed < 0:
@@ -241,8 +258,17 @@ class ImageEngine:
                 "output_format": "png",
                 "sample_params": {"guidance": {"txt_cfg": float(cfg)}},
                 "model": {"recipe": kit.recipe, "models": models}}
+        if kit.guidance is not None:
+            body["sample_params"]["guidance"]["distilled_guidance"] = float(kit.guidance)
         if not kit.fixed_steps:
             body["sample_params"]["sample_steps"] = int(steps)
+        if picture:
+            b64 = base64.b64encode(picture).decode("ascii")
+            if editing:
+                body["ref_images"] = [b64]        # the picture to change, as instructed
+            else:
+                body["init_image"] = b64          # the picture to repaint
+                body["strength"] = max(0.0, min(1.0, float(strength)))
         r = httpx.post(f"{self.base}/sdcpp/v1/img_gen", json=body, timeout=30)
         if r.status_code != 202:
             raise RuntimeError(f"The image engine refused the request "

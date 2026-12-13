@@ -14,7 +14,9 @@ an RTX 3080 in mind), and it also runs on macOS/Linux.
   together with its `mmproj` vision projector, attach or paste images in the
   message box and ask about them. Models that can see are marked 🖼.
 - **Image generation:** an Image tab that paints pictures from a prompt with
-  stable-diffusion.cpp (Qwen-Image 2.1, Z-Image, FLUX.1), with a live preview.
+  stable-diffusion.cpp (Qwen-Image 2.1, Z-Image, FLUX.1), with a live preview. It
+  can also rework a picture you give it, or edit it by instruction ("make the sky
+  stormy") with Qwen-Image 2.1 or FLUX.1 Kontext.
 - **History:** every conversation is saved as JSON in `chats/` (images in
   `chats/images/`) and can be reopened.
 - **Local API:** while a model is loaded, an OpenAI-compatible endpoint runs at
@@ -56,8 +58,19 @@ start.bat
 
 A browser tab opens at <http://127.0.0.1:7860>. Go to **Discover**, search for
 something like `qwen3 8b`, click a row (opStudio picks the best file for your
-GPU), download it, then **Load** it on the **Chat** tab. To make pictures, see
-[Generating images](#generating-images).
+GPU), download it, then **Load** it on the **Chat** tab.
+
+**To make pictures** (full guide: [Generating images](#generating-images)):
+
+1. **Image** tab → **⬇ Set up image generation** → **OK**. Once only; about 1 GB.
+2. **Discover** → search `qwen-image-2.1-turbo` → click the 🎨 row (unsloth's is a
+   good choice) → **⬇ Download** → **OK**. About 13 GB with the parts it needs.
+3. If a chat model is loaded, **Unload** it on the **Chat** tab to free the GPU.
+4. **Image** tab → pick the model → type a prompt → **🎨 Generate**. Pictures are
+   saved in `images\`.
+5. To change a picture, upload it in **Start from a picture** (or press **✏️** under
+   one you made), choose **Edit it as instructed**, type what to change, and
+   **🎨 Generate**. See [Editing and reworking a picture](#editing-and-reworking-a-picture).
 
 Update llama.cpp later with `setup.bat --force`.
 
@@ -190,7 +203,7 @@ The example uses Qwen-Image 2.1 Turbo, which fits a 10 GB card and is fast.
    - Open the **Image** tab and press **⬇ Set up image generation**.
    - A dialog says what will be downloaded; press **OK**.
    - opStudio downloads the official stable-diffusion.cpp build for your computer
-     into `bin\sd.cpp\`, with a progress bar:
+     into `bin\sd.cpp\`. A bar under the button shows how far along it is:
      - Windows with an NVIDIA GPU: the CUDA 12 build (about 1 GB with its CUDA runtime).
      - Linux: Vulkan. Apple Silicon: Metal (about 50 MB). Otherwise: a CPU build.
    - When it's done, the button disappears and the top of the tab shows the engine
@@ -202,14 +215,16 @@ The example uses Qwen-Image 2.1 Turbo, which fits a 10 GB card and is fast.
    - Click the row (unsloth's `Qwen-Image-2.1-Turbo-GGUF` is a good choice). The card
      shows the model's info and safety rating.
    - Press **⬇ Download Q8_0 (… + … parts)**. The dialog lists the extra parts it
-     will fetch; press **OK**.
+     will fetch; press **OK**. A bar under the button shows the percentage, speed
+     and time left, and which file it's on; you can use the other tabs meanwhile.
    - An image GGUF holds only the diffusion model. It also needs a **text encoder**
      (reads your prompt) and a **VAE** (turns the result into pixels), which
      opStudio downloads with it. For this model that's about 13 GB in total.
      Parts are shared by models of the same family, so they download only once.
    - Not finding it? Untick **Show only trusted sources** on Discover.
 3. **Pick the model.**
-   - Back on **Image**, choose it in **Image model**.
+   - Back on the **Image** tab (next to Chat), choose it in **Image model**. A model
+     you just downloaded is already selected.
    - The line below names the family, and opStudio sets that family's size, steps
      and CFG. If it says parts are missing (e.g. an interrupted download), press
      **⬇ Download missing parts**.
@@ -242,23 +257,50 @@ Open **More settings** to change:
   type it back in with the same prompt and settings to repeat a picture, or change
   the prompt slightly to make variations.
 
+### Editing and reworking a picture
+
+Upload a picture in **Start from a picture** (drag a file in, or paste one), or
+press **✏️ Edit or rework this picture** under one you just made. Then choose what
+to do with it:
+
+- **Edit it as instructed:** say what to change and the rest stays as it was, e.g.
+  *make the sky stormy*, *remove the cup on the table*, *change the sign to say
+  OPEN*, *turn it into a pencil sketch*. The prompt box becomes **What to change**.
+  Works with Qwen-Image 2.1 (Turbo too) and FLUX.1 Kontext.
+- **Rework it:** repaint the picture in the prompt's direction, e.g. *as a
+  watercolor*, *at night*. **Strength** sets how much changes: around 0.3 stays
+  close to the picture, 0.6 (the default) changes style and details, 0.9 keeps
+  little more than the layout. Works with every family.
+
+Width and height are set from the picture's shape (about 1 megapixel), and the
+result goes to the gallery and `images\` like any other picture. To keep editing,
+press ✏️ under the new picture. Remove the picture (✕ on the box) to go back to
+painting from a prompt.
+
+Qwen-Image 2.1 needs one extra part to look at the picture it edits: the
+**Qwen3-VL vision projector** (1.2 GB). New downloads include it; if you
+downloaded a Qwen-Image model earlier, the Image tab lists it under "To edit by
+instruction it also needs", and **⬇ Download missing parts** fetches it.
+
 ### Supported families
 
-| Family | Text encoder + VAE (downloaded automatically) | Notes |
-|---|---|---|
-| Qwen-Image 2.1 Turbo | Qwen3-VL-8B (5.0 GB) + Qwen-Image 2.1 VAE (0.7 GB) | Fixed 8 steps, fast |
-| Qwen-Image 2.1 | the same | 20 steps by default |
-| Z-Image Turbo | Qwen3-4B (2.5 GB) + FLUX VAE (0.3 GB) | 9 steps, small and quick |
-| FLUX.1 schnell / dev | CLIP-L (0.25 GB) + T5-XXL (9.8 GB) + FLUX VAE | T5 runs from system RAM |
+| Family | Text encoder + VAE (downloaded automatically) | Edits by instruction | Notes |
+|---|---|---|---|
+| Qwen-Image 2.1 Turbo | Qwen3-VL-8B (5.0 GB) + Qwen-Image 2.1 VAE (0.7 GB) + vision projector (1.2 GB) | ✏️ yes | Fixed 8 steps, fast |
+| Qwen-Image 2.1 | the same | ✏️ yes | 20 steps by default; edits at CFG 6 |
+| FLUX.1 Kontext dev | CLIP-L (0.25 GB) + T5-XXL (9.8 GB) + FLUX VAE (0.3 GB) | ✏️ yes | Made for editing, e.g. `QuantStack/FLUX.1-Kontext-dev-GGUF` (Q4_K_M 6.9 GB); T5 runs from system RAM |
+| Z-Image Turbo | Qwen3-4B (2.5 GB) + FLUX VAE (0.3 GB) | rework only | 9 steps, small and quick |
+| FLUX.1 schnell / dev | CLIP-L (0.25 GB) + T5-XXL (9.8 GB) + FLUX VAE | rework only | T5 runs from system RAM |
 
 Image models live in `image-models\` (sorted into the `diffusion_models`,
 `text_encoders` and `vae` folders sd-server expects), separate from chat models.
 sd-server keeps parts it isn't using in system RAM (`--offload-to-cpu`), so a
 Qwen-Image Q8_0 file works on a 10 GB card, and it frees its memory after 10 idle
 minutes. If a chat model is loaded it shares the GPU and pictures come out slower:
-unload it on the Chat tab first. Image editing (Qwen-Image-Edit, FLUX Kontext) and
-other families show as "can't run yet"; the list is `KITS` in
-`opstudio/imagekits.py`, which names the sd-server recipe for each family.
+unload it on the Chat tab first. Other families, and other editing models such as
+Qwen-Image-Edit (Qwen-Image 2.1 edits by itself), show as "can't run yet"; the list
+is `KITS` in `opstudio/imagekits.py`, which names the sd-server recipe for each
+family.
 
 ## Troubleshooting
 
