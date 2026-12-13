@@ -21,11 +21,12 @@ THINK_TITLE = "💭 Thinking"
 IMAGE_MAX_SIDE = 1024     # downscale photos: big images cost thousands of tokens
 EMPTY_INPUT = {"text": "", "files": []}
 SELECTED_ROW_STYLE = "background-color: rgba(99,102,241,0.28); font-weight: 600"
-# Tables where a click picks a whole row: hide Gradio's outline on the clicked cell
-# (and its copy flash), so only our row highlight shows.
+# Tables where a click picks a whole row: hide Gradio's outline on the clicked cell,
+# its copy flash and its select-row/column arrow buttons, so only our row highlight shows.
 CSS = """
 .row-pick td.cell-selected { --ring-color: transparent !important; box-shadow: none !important; }
 .row-pick td.flash { animation: none !important; }
+.row-pick .selection-button { display: none !important; }
 """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
