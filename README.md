@@ -106,6 +106,9 @@ start.bat --backend python     use llama-cpp-python in-process
 start.bat --no-browser
 ```
 
+opStudio opens in dark mode. For light mode, add `?__theme=light` to the address
+(e.g. <http://127.0.0.1:7860/?__theme=light>).
+
 Environment variables:
 - `OPSTUDIO_MODELS`: store models somewhere else (e.g. a bigger drive).
 - `OPSTUDIO_IMAGE_MODELS`: the same for image models.

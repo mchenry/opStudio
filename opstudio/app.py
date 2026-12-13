@@ -62,6 +62,17 @@ PICK_ROW_JS = """
   });
 }
 """
+# Dark mode by default (add ?__theme=light to the address for light). The launcher
+# already opens the page with ?__theme=dark; this covers bookmarks and plain URLs,
+# and keeps it dark if the computer switches between light and dark meanwhile.
+DARK_JS = """
+() => {
+  if (new URL(window.location.href).searchParams.get("__theme") === "light") return;
+  document.body.classList.add("dark");
+  window.matchMedia("(prefers-color-scheme: dark)")
+    .addEventListener("change", () => document.body.classList.add("dark"));
+}
+"""
 # Quit feedback in the browser: cover the page at once, then say when it has stopped
 # (the server is gone afterwards, so the page can't update itself any more).
 QUIT_START_JS = """
@@ -243,6 +254,20 @@ def to_display(conv):
 # ---------- the app ----------
 
 
+def _ask_then(dialog_js, n_inputs, picks=()):
+    """JS for btn.click(handler, [answer_box, *inputs], js=...): show a confirm dialog
+    in the browser, then run the handler with its answer ("yes:..."/"no:...") in place
+    of the answer box. The dialog gets the inputs at positions `picks` (counted from
+    the first input after the answer box); every input is passed on unchanged.
+
+    The dialog runs as part of the handler's own click, not as a separate browser-only
+    step followed by .then(): Gradio 5 never runs a .then() after a browser-only step,
+    so that would show the dialog and then do nothing."""
+    args = ", ".join(f"rest[{i}]" for i in picks)
+    return (f"async (_answer, ...rest) => [await ({dialog_js.strip()})({args}), "
+            f"...rest.slice(0, {n_inputs})]")
+
+
 def _relay(gen, wrap):
     """Yield wrap(message) for each progress message of `gen`; return gen's result."""
     while True:
@@ -271,7 +296,8 @@ def build_app(engine, images=None):
             text += f"\n\n🖼 Vision projector found (`{Path(projector).name}`): images will be enabled."
         return text
 
-    with gr.Blocks(title="opStudio", css=CSS, js=PICK_ROW_JS) as demo:
+    with gr.Blocks(title="opStudio", css=CSS,
+                   js=f"() => {{ ({DARK_JS.strip()})(); ({PICK_ROW_JS.strip()})(); }}") as demo:
         with gr.Row(equal_height=True):
             gr.Markdown(f"# opStudio\nRun open models locally · version `{version.label()}`")
             quit_btn = gr.Button("⏻ Quit opStudio", variant="stop", size="sm", scale=0,
@@ -423,7 +449,7 @@ def build_app(engine, images=None):
             return modelinfo.card_html(catalog.local_meta(model_path),
                                        title=Path(model_path).name)
 
-        def do_load(answer, model_path, n_ctx, n_gpu):
+        def do_load(answer, model_path, n_ctx, n_gpu, _status=None, _fit=None):
             """Runs after the browser's confirm dialog; does nothing unless it said yes."""
             ready = gr.update(value="Load", interactive=True)
             if not str(answer or "").startswith("yes"):
@@ -515,14 +541,17 @@ def build_app(engine, images=None):
             threading.Timer(1.0, lambda: os._exit(0)).start()   # let this reply reach the page
             return "**opStudio has stopped.** You can close this browser tab."
 
-        quit_btn.click(None, js=QUIT_START_JS).then(do_quit, None, quit_md).then(
+        # The overlay script runs as part of the Quit click itself (see _ask_then).
+        quit_btn.click(do_quit, None, quit_md,
+                       js=f"() => {{ ({QUIT_START_JS.strip()})(); return []; }}").then(
             None, js=QUIT_DONE_JS)
         refresh_btn.click(refresh_models, model_dd, model_dd)
         gr.on([model_dd.change, ctx.change], fit_text, [model_dd, ctx], fit_md)
         model_dd.change(show_model_card, model_dd, model_card)
-        load_btn.click(None, [model_dd, status_md, fit_md, ctx, ngl], load_answer,
-                       js=LOAD_CONFIRM_JS).then(
-            do_load, [load_answer, model_dd, ctx, ngl], [status_md, load_btn])
+        # inputs after the answer box: path, ctx, ngl, status, fit; the dialog wants
+        # (path, status, fit, ctx, ngl)
+        load_btn.click(do_load, [load_answer, model_dd, ctx, ngl, status_md, fit_md],
+                       [status_md, load_btn], js=_ask_then(LOAD_CONFIRM_JS, 5, (0, 3, 4, 1, 2)))
         unload_btn.click(do_unload, None, status_md)
 
         reply = msg.submit(respond,
@@ -772,7 +801,7 @@ def build_app(engine, images=None):
             sel_text, btn = _selection(rstate, n_ctx, with_projector)
             return repo_upd, rstate, sel_text, btn
 
-        def do_download(answer, rstate, with_projector, n_ctx):
+        def do_download(answer, rstate, with_projector, n_ctx, _selected=None, _card=None):
             """Runs after the browser's confirm dialog; does nothing unless it said yes.
 
             Outputs: download message, Chat tab model list, Download button (busy while
@@ -844,10 +873,13 @@ def build_app(engine, images=None):
                            [selected_md, download_btn])
         ctx.change(on_ctx_change, [search_state, repo_state, ctx, projector_cb],
                    [repo_table, repo_state, selected_md, download_btn])
-        download_btn.click(None, [selected_md, repo_card], download_answer,
-                           js=DOWNLOAD_CONFIRM_JS).then(
-            do_download, [download_answer, repo_state, projector_cb, ctx],
-            [download_md, model_dd, download_btn, img_model_dd])
+        # inputs after the answer box: rstate, projector, ctx, selected text, card; the
+        # dialog wants (selected text, card)
+        download_btn.click(do_download,
+                           [download_answer, repo_state, projector_cb, ctx, selected_md,
+                            repo_card],
+                           [download_md, model_dd, download_btn, img_model_dd],
+                           js=_ask_then(DOWNLOAD_CONFIRM_JS, 5, (3, 4)))
 
         # ----- image tab handlers -----
 
@@ -984,8 +1016,8 @@ def build_app(engine, images=None):
             else:
                 gr.Info("Nothing is being generated.")
 
-        setup_btn.click(None, None, setup_answer, js=SETUP_CONFIRM_JS).then(
-            do_setup, setup_answer, [setup_md, img_engine_md, setup_btn])
+        setup_btn.click(do_setup, setup_answer, [setup_md, img_engine_md, setup_btn],
+                        js=_ask_then(SETUP_CONFIRM_JS, 0))
         img_model_dd.change(on_img_model, img_model_dd,
                             [img_info_md, parts_btn, img_w, img_h, img_steps, img_cfg])
         parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])

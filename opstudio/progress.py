@@ -15,8 +15,11 @@ BAR_CELLS = 24
 _NULL = open(os.devnull, "w", encoding="utf-8")   # where the bars' own drawing goes
 
 
+GIB, MIB = 1024 ** 3, 1024 ** 2      # "GB" as shown everywhere else in opStudio
+
+
 def _gb(n):
-    return f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
+    return f"{n / GIB:.1f} GB" if n >= 0.1 * GIB else f"{n / MIB:.0f} MB"
 
 
 def _duration(s):
@@ -110,7 +113,7 @@ class Progress:
             line += f" of {_gb(total)}"
         speed = self._speed(done)
         if speed:
-            line += f" · {speed / 1e6:.0f} MB/s"
+            line += f" · {speed / MIB:.0f} MB/s"
             if total and done < total:
                 line += f" · {_duration((total - done) / speed)} left"
         which = ""

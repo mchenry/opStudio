@@ -203,7 +203,7 @@ def main():
     args = ap.parse_args()
 
     paths.ensure()
-    url = f"http://127.0.0.1:{args.port}"
+    url = f"http://127.0.0.1:{args.port}/?__theme=dark"     # dark mode by default
     if _already_running(args.host, args.port):
         if not _handle_running(args.host, args.port, url, not args.no_browser):
             return
@@ -220,9 +220,12 @@ def main():
     _write_running(args.port)
     atexit.register(_clear_running)
     demo.queue().launch(server_name=args.host, server_port=args.port,
-                        inbrowser=not args.no_browser,
+                        prevent_thread_lock=True,   # so the tab can open in dark mode
                         # lets the chat show saved images and the Image tab its pictures
                         allowed_paths=[str(paths.CHATS), str(paths.IMAGES)])
+    if not args.no_browser:
+        webbrowser.open(url)
+    demo.block_thread()
 
 
 if __name__ == "__main__":
