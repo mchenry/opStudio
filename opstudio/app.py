@@ -5,6 +5,7 @@ Chatbot only displays it. That keeps images and thinking intact no matter how
 Gradio represents them in the Chatbot component.
 """
 import base64
+import html
 import io
 import os
 import threading
@@ -20,27 +21,44 @@ DEFAULT_SYSTEM = "You are a helpful assistant."
 THINK_TITLE = "💭 Thinking"
 IMAGE_MAX_SIDE = 1024     # downscale photos: big images cost thousands of tokens
 EMPTY_INPUT = {"text": "", "files": []}
-SELECTED_ROW_STYLE = "background-color: rgba(99,102,241,0.28); font-weight: 600"
-# Tables where a click picks a whole row: hide Gradio's outline on the clicked cell,
-# its copy flash and its select-row/column arrow buttons, so only our row highlight shows.
+# The Discover results: a plain HTML table (Gradio's Dataframe always scrolls), full
+# width, every row shown, long names wrapped inside their cells.
 CSS = """
-.row-pick td.cell-selected { --ring-color: transparent !important; box-shadow: none !important; }
-.row-pick td.flash { animation: none !important; }
-.row-pick .selection-button { display: none !important; }
-/* No scroll bars: Gradio's scrolling box is the table element inside
-   svelte-virtual-table-viewport. Let it grow to its full height (every row is drawn
-   because max_height is huge) and wrap long names inside cells instead of scrolling
-   sideways. */
-.row-pick svelte-virtual-table-viewport table.table {
-  max-height: none !important; overflow: hidden !important; }
-.row-pick td, .row-pick th { overflow-wrap: anywhere; }
+#ops-repo-table table.ops-table { width: 100%; table-layout: fixed; border-collapse: collapse;
+  margin: 0; font-size: var(--text-sm); }
+#ops-repo-table .ops-table caption { caption-side: top; text-align: left;
+  padding: 0 0 6px; color: var(--body-text-color-subdued); }
+#ops-repo-table .ops-table th, #ops-repo-table .ops-table td { padding: 5px 6px;
+  text-align: left; vertical-align: top; overflow-wrap: anywhere;
+  border: none; border-bottom: 1px solid var(--border-color-primary); }
+#ops-repo-table .ops-table th { font-weight: 600; background: var(--table-even-background-fill); }
+#ops-repo-table .ops-table tbody tr { cursor: pointer; background: var(--table-even-background-fill); }
+#ops-repo-table .ops-table tbody tr:nth-child(odd) { background: var(--table-odd-background-fill); }
+#ops-repo-table .ops-table tbody tr:hover { background: var(--background-fill-secondary); }
+#ops-repo-table .ops-table tbody tr.sel { background: rgba(99,102,241,0.28); font-weight: 600; }
 """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
-# Share of the table width per column. Gradio turns these into pixels of the whole
-# width and then adds each cell's border, so they sum to 94%, not 100%, to leave room.
-REPO_WIDTHS = ["4%", "24%", "8%", "10%", "6%", "13%", "11%", "4%", "7%", "7%"]
+REPO_WIDTHS = [4, 25, 9, 10, 7, 13, 12, 5, 8, 7]     # % of the table width per column
 REPO_ID_COL = 1
+# Runs once when the page loads. A click on a row of the Discover table marks it at once
+# and sends its repo id (plus a timestamp, so clicking the same row again still counts)
+# to Python through a hidden textbox. Listening on the document keeps working after
+# the table is redrawn.
+PICK_ROW_JS = """
+() => {
+  document.addEventListener("click", (e) => {
+    const tr = e.target.closest && e.target.closest("table.ops-table tbody tr[data-pick]");
+    if (!tr) return;
+    const box = document.querySelector("#ops-repo-pick textarea, #ops-repo-pick input");
+    if (!box) return;
+    tr.closest("table").querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
+    tr.classList.add("sel");
+    box.value = tr.dataset.pick + "|" + Date.now();
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+"""
 # Quit feedback in the browser: cover the page at once, then say when it has stopped
 # (the server is gone afterwards, so the page can't update itself any more).
 QUIT_START_JS = """
@@ -240,7 +258,7 @@ def build_app(engine, images=None):
             text += f"\n\n🖼 Vision projector found (`{Path(projector).name}`): images will be enabled."
         return text
 
-    with gr.Blocks(title="opStudio", css=CSS) as demo:
+    with gr.Blocks(title="opStudio", css=CSS, js=PICK_ROW_JS) as demo:
         with gr.Row(equal_height=True):
             gr.Markdown("# opStudio\nRun open models locally.")
             quit_btn = gr.Button("⏻ Quit opStudio", variant="stop", size="sm", scale=0,
@@ -314,12 +332,10 @@ def build_app(engine, images=None):
             trusted_cb = gr.Checkbox(value=True, label="Show only ✅ trusted sources "
                                      "(the model's maker, or a well-known converter of the original)")
             search_md = gr.Markdown()
-            repo_table = gr.Dataframe(
-                headers=REPO_HEADERS, datatype=["str"] * len(REPO_HEADERS),
-                interactive=False, wrap=True, visible=False, elem_classes=["row-pick"],
-                max_height=100_000,   # show every row; no inner scroll bar
-                column_widths=REPO_WIDTHS,
-                label="Most downloaded first: click a row to download it")
+            repo_table = gr.HTML(visible=False, elem_id="ops-repo-table")
+            # Row clicks arrive here from PICK_ROW_JS: "<repo id>|<timestamp>". In the page
+            # but not shown ("hidden"), so the script can find it.
+            repo_pick = gr.Textbox(visible="hidden", elem_id="ops-repo-pick")
             repo_card = gr.HTML()
             projector_cb = gr.Checkbox(value=True, visible=False)
             selected_md = gr.Markdown()
@@ -506,22 +522,19 @@ def build_app(engine, images=None):
 
         # ----- discover tab handlers -----
 
-        def _clicked(evt, keys, col):
-            """The key of the clicked row (robust to the table being re-sorted)."""
-            row = getattr(evt, "row_value", None)
-            if row and len(row) > col and row[col] in keys:
-                return row[col]
-            idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
-            return keys[idx] if isinstance(idx, int) and 0 <= idx < len(keys) else None
-
-        def _styled(rows, headers, selected_row):
-            """Rows as a table value, with the whole selected row highlighted."""
-            import pandas as pd            # installed with Gradio
-            df = pd.DataFrame(rows, columns=headers)
-            if selected_row is None:
-                return df
-            return df.style.apply(
-                lambda r: [SELECTED_ROW_STYLE if r.name == selected_row else ""] * len(r), axis=1)
+        def _html_table(rows, selected_row):
+            """The results as an HTML table; each row carries its repo id for clicks."""
+            cols = "".join(f'<col style="width:{w}%">' for w in REPO_WIDTHS)
+            head = "".join(f"<th>{html.escape(h)}</th>" for h in REPO_HEADERS)
+            body = []
+            for i, r in enumerate(rows):
+                cls = ' class="sel"' if i == selected_row else ""
+                cells = "".join(f"<td>{html.escape(str(c))}</td>" for c in r)
+                pick = html.escape(r[REPO_ID_COL], quote=True)
+                body.append(f'<tr data-pick="{pick}"{cls}>{cells}</tr>')
+            return ('<table class="ops-table"><caption>Most downloaded first: click a row '
+                    f'to download it</caption><colgroup>{cols}</colgroup><thead><tr>{head}'
+                    f'</tr></thead><tbody>{"".join(body)}</tbody></table>')
 
         def _details(hits):
             """{repo id: (variants, projectors, meta) or exception} for the shown hits."""
@@ -606,7 +619,7 @@ def build_app(engine, images=None):
                              catalog.fmt_count(h["downloads"]), str(h["likes"])])
                 if h["id"] == selected:
                     sel = i
-            return _styled(rows, REPO_HEADERS, sel)
+            return _html_table(rows, sel)
 
         def _selection(rstate, n_ctx, with_projector=True):
             """Outputs for the chosen repo's best file: selected text, download button."""
@@ -687,10 +700,11 @@ def build_app(engine, images=None):
             yield (f"🔎 Found {n} models; checking which file suits your GPU…",) + keep + (busy,)
             yield _filtered(hits, only_trusted, n_ctx) + (hits,) + _cleared() + (ready,)
 
-        def on_repo_select(hits, n_ctx, evt: gr.SelectData):
-            """Outputs: repo table, then the selection area."""
-            repo = _clicked(evt, [h["id"] for h in hits], REPO_ID_COL)
-            if not repo:
+        def on_repo_pick(pick, hits, n_ctx):
+            """A row was clicked ("<repo id>|<timestamp>"). Outputs: repo table, then the
+            selection area."""
+            repo = (pick or "").rsplit("|", 1)[0]
+            if repo not in {h["id"] for h in hits}:
                 return (gr.update(),) + _cleared()
             table = _repo_table(hits, n_ctx, selected=repo)
             try:
@@ -800,7 +814,8 @@ def build_app(engine, images=None):
               [search_md, repo_table, search_state, all_hits] + selection_area + [search_btn])
         trusted_cb.change(on_trusted_toggle, [all_hits, trusted_cb, ctx, repo_state],
                           [search_md, repo_table, search_state])
-        repo_table.select(on_repo_select, [search_state, ctx], [repo_table] + selection_area)
+        repo_pick.input(on_repo_pick, [repo_pick, search_state, ctx],
+                        [repo_table] + selection_area)
         projector_cb.input(on_projector_toggle, [repo_state, ctx, projector_cb],
                            [selected_md, download_btn])
         ctx.change(on_ctx_change, [search_state, repo_state, ctx, projector_cb],
