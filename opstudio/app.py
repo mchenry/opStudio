@@ -13,7 +13,7 @@ from pathlib import Path
 
 import gradio as gr
 
-from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, modelinfo, paths
+from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, modelinfo, paths, version
 
 GR_MAJOR = int(gr.__version__.split(".")[0])
 CHATBOT_KW = {"type": "messages"} if GR_MAJOR < 6 else {}
@@ -262,7 +262,7 @@ def build_app(engine, images=None):
 
     with gr.Blocks(title="opStudio", css=CSS, js=PICK_ROW_JS) as demo:
         with gr.Row(equal_height=True):
-            gr.Markdown("# opStudio\nRun open models locally.")
+            gr.Markdown(f"# opStudio\nRun open models locally · version `{version.label()}`")
             quit_btn = gr.Button("⏻ Quit opStudio", variant="stop", size="sm", scale=0,
                                  min_width=160)
         quit_md = gr.Markdown()

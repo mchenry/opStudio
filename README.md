@@ -81,6 +81,8 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/imagegen.py` | Starts `sd-server`, sends image jobs, streams progress and previews; image model library |
 | `opstudio/imagekits.py` | The image model families opStudio can run and the companion files each needs |
 | `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
+| `opstudio/version.py` | The running version (git commit and a code fingerprint) for the header and the launcher |
+| `opstudio/winjob.py` | Windows: ties the engines to opStudio so they stop when it does |
 
 **Why llama-server instead of llama-cpp-python by default?** Official llama.cpp
 releases include prebuilt Windows CUDA binaries for every version, so new model
@@ -263,3 +265,17 @@ other families show as "can't run yet"; the list is `KITS` in
   (or `--image-port` for the image engine).
 - **A picture fails:** the message shows the end of `logs\sd-server.log`. Out of
   memory: unload the chat model, pick a smaller quantization, or lower the size.
+- **Still seeing an old version after `git pull`:** the page header shows the
+  version that's running (e.g. `version 3bf84cb`). Starting opStudio while an older
+  copy is running asks whether to stop it and start the new one.
+- **opStudio seems stuck, or a folder can't be deleted because it's in use:**
+  opStudio runs windowless as `pythonw.exe`, which Task Manager's Processes tab
+  hides under "Background processes" as "Python". Open Task Manager → **Details**,
+  and end `pythonw.exe`, `llama-server.exe` and `sd-server.exe`, or run:
+
+  ```bat
+  taskkill /f /im pythonw.exe /im llama-server.exe /im sd-server.exe
+  ```
+
+  On Windows the engines are tied to opStudio, so they stop when it does, even
+  if it crashes or is ended from Task Manager.

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-from . import paths
+from . import paths, winjob
 from .hardware import no_window
 
 
@@ -79,6 +79,7 @@ class ServerBackend:
             cmd += ["--mmproj", str(projector)]
         self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
                                      cwd=str(self.exe.parent), **no_window())
+        winjob.adopt(self.proc)    # Windows: stops with opStudio, however it ends
         deadline = time.time() + 600
         while time.time() < deadline:
             if self.proc.poll() is not None:

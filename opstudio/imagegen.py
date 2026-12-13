@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from . import fetch_sd, imagekits, paths
+from . import fetch_sd, imagekits, paths, winjob
 from .hardware import GIB, no_window
 
 DIFFUSION = "diffusion_models"
@@ -154,6 +154,7 @@ class ImageEngine:
                    "--offload-to-cpu", "--weight-residency-ttl", str(IDLE_RELEASE_S)]
             self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
                                          cwd=str(exe.parent), **no_window())
+            winjob.adopt(self.proc)    # Windows: stops with opStudio, however it ends
             deadline = time.time() + 120
             while time.time() < deadline:
                 if self.proc.poll() is not None:

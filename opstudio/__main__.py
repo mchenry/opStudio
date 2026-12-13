@@ -3,16 +3,26 @@
 Also runs windowless under pythonw.exe (what opStudio.bat and the opStudio
 shortcut use): output goes to logs/opstudio.log, startup errors appear in a
 message box, and the app is stopped with its Quit button.
+
+If opStudio is already running, starting it again reopens its browser tab. If the
+running copy is an older version (e.g. after a git pull), it offers to stop it and
+start the new one instead, so you never keep looking at old code.
 """
 import argparse
 import atexit
+import json
 import os
+import signal
 import socket
+import subprocess
 import sys
+import time
 import traceback
 import webbrowser
 
-from . import paths
+from . import paths, version
+
+RUNNING = paths.LOGS / "running.json"     # which opStudio is running: pid, port, version
 
 
 def _no_console():
@@ -33,11 +43,150 @@ def _message_box(text):
         ctypes.windll.user32.MessageBoxW(None, text, "opStudio", 0x10)   # MB_ICONERROR
 
 
+def _ask(text):
+    """Yes/No question: a message box when there's no console, else a prompt."""
+    if _no_console():
+        if os.name == "nt":
+            import ctypes
+            return ctypes.windll.user32.MessageBoxW(None, text, "opStudio", 0x24) == 6  # YESNO
+        return False
+    print(text)
+    if sys.stdin is not None and sys.stdin.isatty():
+        try:
+            return input("[Y/n] ").strip().lower() in ("", "y", "yes")
+        except (EOFError, KeyboardInterrupt):     # Ctrl+Z / Ctrl+D / Ctrl+C: no
+            print()
+            return False
+    return False
+
+
 def _already_running(host, port):
     target = "127.0.0.1" if host in ("0.0.0.0", "") else host
     with socket.socket() as s:
         s.settimeout(0.5)
         return s.connect_ex((target, port)) == 0
+
+
+def _run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=15,
+                              **({"creationflags": subprocess.CREATE_NO_WINDOW}
+                                 if os.name == "nt" else {})).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _process_name(pid):
+    """The program name of a running process, or None if there's no such process."""
+    if not pid:
+        return None
+    if os.name == "nt":
+        out = _run(["tasklist", "/fi", f"PID eq {int(pid)}", "/fo", "csv", "/nh"]).strip()
+        if not out.startswith('"'):
+            return None                       # "INFO: No tasks are running..."
+        return out.split('","')[0].strip('"')
+    return _run(["ps", "-p", str(int(pid)), "-o", "comm="]).strip() or None
+
+
+def _pid_on_port(port):
+    """The process listening on a local TCP port, or None."""
+    if os.name == "nt":
+        for line in _run(["netstat", "-ano", "-p", "TCP"]).splitlines():
+            parts = line.split()
+            if (len(parts) >= 5 and parts[0] == "TCP" and parts[3] == "LISTENING"
+                    and parts[1].rsplit(":", 1)[-1] == str(port)):
+                return int(parts[4])
+        return None
+    out = _run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"]).split()
+    return int(out[0]) if out else None
+
+
+def _stop_process(pid):
+    """Stop a process and everything it started (its llama-server / sd-server too)."""
+    if os.name == "nt":
+        _run(["taskkill", "/pid", str(int(pid)), "/t", "/f"])
+    else:
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def _wait_until_free(host, port, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not _already_running(host, port):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def _read_running(port):
+    try:
+        info = json.loads(RUNNING.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and info.get("port") == port else None
+
+
+def _write_running(port):
+    try:
+        RUNNING.write_text(json.dumps({
+            "pid": os.getpid(), "port": port, "code": version.code_id(),
+            "commit": version.commit(), "started": time.strftime("%Y-%m-%d %H:%M")}),
+            encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_running():
+    """Remove running.json at exit, if it's ours. (Quit skips this; a stale file is
+    harmless because the pid and port are checked.)"""
+    try:
+        info = json.loads(RUNNING.read_text(encoding="utf-8"))
+        if info.get("pid") == os.getpid():
+            RUNNING.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _handle_running(host, port, url, open_browser):
+    """Something is on our port. Returns True if this launch should go ahead and start
+    opStudio (an older copy was stopped), False if it should just stop here."""
+    info = _read_running(port)
+    pid = _pid_on_port(port) or (info or {}).get("pid")
+    name = _process_name(pid)
+    if info and info.get("pid") != pid:
+        info = None                            # the file is about some earlier run
+    if info and info.get("code") == version.code_id():
+        print(f"opStudio is already running at {url}")
+        if open_browser:
+            webbrowser.open(url)
+        return False
+    if not name or "python" not in name.lower():
+        raise RuntimeError(
+            f"Port {port} is already in use by another program"
+            + (f" ({name}, process {pid})" if name else "")
+            + f". Close it, or start opStudio on another port: start.bat --port {port + 1}")
+    if not info:
+        what = f"An older opStudio is still running (process {pid})."
+    elif info.get("commit") and info.get("commit") == version.commit():
+        what = (f"An opStudio started {info.get('started', 'earlier')} is still running, "
+                "and its files have changed since.")
+    else:
+        what = (f"An older opStudio is still running (version "
+                f"{info.get('commit') or 'unknown'}, started {info.get('started', '?')}).")
+    if not _ask(f"{what}\n\nStop it and start this version ({version.label()})?"):
+        if open_browser:
+            webbrowser.open(url)
+        return False
+    _stop_process(pid)
+    if not _wait_until_free(host, port):
+        raise RuntimeError(
+            f"Couldn't stop the old opStudio (process {pid}). End pythonw.exe, "
+            "llama-server.exe and sd-server.exe in Task Manager (Details tab), or run:\n"
+            "taskkill /f /im pythonw.exe /im llama-server.exe /im sd-server.exe")
+    return True
 
 
 def main():
@@ -56,10 +205,8 @@ def main():
     paths.ensure()
     url = f"http://127.0.0.1:{args.port}"
     if _already_running(args.host, args.port):
-        print(f"opStudio is already running at {url}")
-        if not args.no_browser:
-            webbrowser.open(url)
-        return
+        if not _handle_running(args.host, args.port, url, not args.no_browser):
+            return
 
     from .app import build_app       # imported late so --help is fast
     from .engine import Engine
@@ -70,6 +217,8 @@ def main():
     atexit.register(engine.unload)   # never leave llama-server holding VRAM
     atexit.register(images.stop)     # ...or sd-server
     demo = build_app(engine, images)
+    _write_running(args.port)
+    atexit.register(_clear_running)
     demo.queue().launch(server_name=args.host, server_port=args.port,
                         inbrowser=not args.no_browser,
                         # lets the chat show saved images and the Image tab its pictures
