@@ -27,16 +27,19 @@ CSS = """
 .row-pick td.cell-selected { --ring-color: transparent !important; box-shadow: none !important; }
 .row-pick td.flash { animation: none !important; }
 .row-pick .selection-button { display: none !important; }
-/* Fit the table to the page width: wrap long names inside cells instead of a
-   horizontal scroll bar. */
-.row-pick table { width: 100% !important; table-layout: fixed !important; }
+/* No scroll bars: Gradio's scrolling box is the table element inside
+   svelte-virtual-table-viewport. Let it grow to its full height (every row is drawn
+   because max_height is huge) and wrap long names inside cells instead of scrolling
+   sideways. */
+.row-pick svelte-virtual-table-viewport table.table {
+  max-height: none !important; overflow: hidden !important; }
 .row-pick td, .row-pick th { overflow-wrap: anywhere; }
-.row-pick .table-wrap { overflow-x: hidden !important; }
 """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
-# Share of the table width per column (sums to 100%), so it never needs a scroll bar.
-REPO_WIDTHS = ["4%", "25%", "9%", "10%", "7%", "13%", "12%", "5%", "8%", "7%"]
+# Share of the table width per column. Gradio turns these into pixels of the whole
+# width and then adds each cell's border, so they sum to 94%, not 100%, to leave room.
+REPO_WIDTHS = ["4%", "24%", "8%", "10%", "6%", "13%", "11%", "4%", "7%", "7%"]
 REPO_ID_COL = 1
 # Quit feedback in the browser: cover the page at once, then say when it has stopped
 # (the server is gone afterwards, so the page can't update itself any more).
