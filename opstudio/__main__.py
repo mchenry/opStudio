@@ -48,6 +48,8 @@ def main():
     ap.add_argument("--api-port", type=int, default=8081,
                     help="port for llama-server's OpenAI-compatible API")
     ap.add_argument("--backend", choices=["auto", "server", "python"], default="auto")
+    ap.add_argument("--image-port", type=int, default=8091,
+                    help="port for the image engine (stable-diffusion.cpp's sd-server)")
     ap.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
     args = ap.parse_args()
 
@@ -61,13 +63,17 @@ def main():
 
     from .app import build_app       # imported late so --help is fast
     from .engine import Engine
+    from .imagegen import ImageEngine
 
     engine = Engine(args.backend, args.api_port)
+    images = ImageEngine(args.image_port)
     atexit.register(engine.unload)   # never leave llama-server holding VRAM
-    demo = build_app(engine)
+    atexit.register(images.stop)     # ...or sd-server
+    demo = build_app(engine, images)
     demo.queue().launch(server_name=args.host, server_port=args.port,
                         inbrowser=not args.no_browser,
-                        allowed_paths=[str(paths.CHATS)])   # lets the chat show saved images
+                        # lets the chat show saved images and the Image tab its pictures
+                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)])
 
 
 if __name__ == "__main__":

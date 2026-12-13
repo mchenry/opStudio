@@ -137,7 +137,8 @@ def model_type(repo_id, pipeline_tag=None, has_projector=False):
     name = repo_id.lower()
     if "kontext" in name or "image-edit" in name or "-edit-" in name:
         return "image-edit"
-    if any(k in name for k in ("flux", "sdxl", "stable-diffusion", "qwen-image")):
+    if any(k in name for k in ("flux", "sdxl", "stable-diffusion", "qwen-image", "qwen_image",
+                               "z-image", "z_image")):
         return "image-gen"
     if any(k in name for k in ("-vl", "vision", "llava", "pixtral")):
         return "vision"
@@ -187,17 +188,38 @@ def describe(repo_id, tags=None, pipeline_tag=None, downloads=None, likes=None,
     elif not official:
         warn.append("No base model listed, so its origin can't be checked")
 
-    flags = [f for f in RED_FLAGS if f in repo_id.lower() or
-             any(f in t.lower() for t in tags) or (base and f in base.lower())]
-    if flags:
-        bad.append(f"Safety training removed or weakened ({', '.join(flags)}): it may "
-                   "produce harmful content the original would refuse")
+    hits = []      # (red-flag word, where it was found)
+    for f in RED_FLAGS:
+        if f in repo_id.lower():
+            hits.append((f, "its name"))
+        elif base and f in base.lower():
+            hits.append((f, f"its base model {base}"))
+        else:
+            tag = next((t for t in tags if f in t.lower()), None)
+            if tag:
+                hits.append((f, f'its Hugging Face tag "{tag}"'))
+    if hits:
+        where = "; ".join(f'"{f}" in {w}' for f, w in hits)
+        text = (f"Safety training removed or weakened ({where}): it may produce harmful "
+                "content the original would refuse")
+        if all(w.startswith("its Hugging Face tag") for _, w in hits):
+            text += (". Only a tag says so, which can be a false alarm: check the model "
+                     "card on huggingface.co")
+        bad.append(text)
 
     if downloads is not None and downloads < 1000 and not official:
         warn.append(f"Few downloads ({downloads}), so few people have tried it")
 
-    if isinstance(security, dict) and security.get("filesWithIssues"):
-        bad.append("Hugging Face's security scanner flagged files in this repo")
+    issues = security.get("filesWithIssues") if isinstance(security, dict) else None
+    if issues:
+        names = ([i.get("path") for i in issues if isinstance(i, dict) and i.get("path")]
+                 if isinstance(issues, list) else [])
+        which = ""
+        if names:
+            which = ": " + ", ".join(names[:3]) + (
+                f" and {len(names) - 3} more" if len(names) > 3 else "")
+        bad.append(f"Hugging Face's security scanner flagged files in this repo{which}. "
+                   "Look at them on huggingface.co before downloading")
     elif isinstance(security, dict) and security.get("scansDone"):
         good.append("Hugging Face security scan found no issues")
 
@@ -262,6 +284,11 @@ def card_html(meta, title=None):
                 '(not downloaded through opStudio, or Hugging Face was unreachable).</div>')
     label, _, rgb = LEVELS[meta["level"]]
     kind_label, runnable = TYPES.get(meta["type"], TYPES["other"])
+    if meta["type"] == "image-gen":
+        from .imagekits import kit_for          # here: keeps modelinfo import-light
+        kit = kit_for(meta.get("repo"), meta.get("base"))
+        if kit:
+            runnable, kind_label = True, f"{kind_label} · {kit.name} · Image tab"
     kind_chip = _chip(kind_label, "99,102,241")
     if not runnable:
         kind_chip += " " + _chip("opStudio can't run this type yet", "148,163,184")
@@ -275,15 +302,25 @@ def card_html(meta, title=None):
         origin += f" · packaged by <b>{html.escape(meta['uploader'])}</b>"
     if meta.get("downloads") is not None:
         origin += f" · {meta['downloads']:,} downloads"
-    items = ([("✗", r) for r in meta["bad"]] + [("!", r) for r in meta["warn"]] +
-             [("✓", r) for r in meta["good"]] + [("ℹ", r) for r in meta["notes"]])
+    items = ([("!", r) for r in meta["warn"]] + [("✓", r) for r in meta["good"]] +
+             [("ℹ", r) for r in meta["notes"]])
     lis = "".join(f'<li style="margin:2px 0"><b>{m}</b> {html.escape(r)}</li>' for m, r in items)
+    why = ""
+    if meta["bad"]:      # the reasons for ⛔ Caution, up top where they can't be missed
+        reasons = "".join(f'<li class="ops-why" style="margin:2px 0">{html.escape(r)}</li>'
+                          for r in meta["bad"])
+        why = (f'<div style="background:rgba(239,68,68,0.12);border-left:4px solid '
+               f'rgb(239,68,68);border-radius:6px;padding:6px 10px;margin:6px 0">'
+               f'<b>⛔ Why it\'s rated Caution</b>'
+               f'<ul style="margin:4px 0 0 0;padding-left:18px;font-size:0.92em">{reasons}</ul>'
+               f'</div>')
     return (
         f'<div style="border:1px solid rgba(128,128,128,0.35);border-radius:10px;'
         f'padding:10px 14px;margin:4px 0">'
         f'<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px">'
         f'<span style="font-weight:600">{name}</span>'
         f'{_chip("🛡 " + label, rgb)} {kind_chip}</div>'
+        f'{why}'
         f'<div style="font-size:0.92em;margin-bottom:4px">{origin}</div>'
         f'<ul style="margin:4px 0 0 0;padding-left:18px;font-size:0.9em;list-style:none">'
         f'{lis}</ul></div>')

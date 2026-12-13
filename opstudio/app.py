@@ -12,7 +12,7 @@ from pathlib import Path
 
 import gradio as gr
 
-from . import catalog, chats, hardware, modelinfo, paths
+from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, modelinfo, paths
 
 GR_MAJOR = int(gr.__version__.split(".")[0])
 CHATBOT_KW = {"type": "messages"} if GR_MAJOR < 6 else {}
@@ -55,6 +55,18 @@ QUIT_DONE_JS = """
     if (box) box.innerHTML = "<div>✅ opStudio has stopped.</div>" +
         "<div style='font-weight:400;font-size:16px;opacity:0.8'>You can close this tab. " +
         "Start opStudio again from its shortcut.</div>";
+}
+"""
+# Runs in the browser when "Set up image generation" is pressed.
+SETUP_CONFIRM_JS = """
+() => {
+    const ok = window.confirm(
+        "Set up image generation?\\n\\n" +
+        "This downloads stable-diffusion.cpp, the engine that paints pictures, from its " +
+        "official GitHub releases into opStudio's bin folder. With an NVIDIA GPU on " +
+        "Windows that's about 1 GB (the CUDA build and its runtime); on a Mac about 50 MB.\\n\\n" +
+        "Image models themselves are downloaded on the Discover tab.");
+    return (ok ? "yes:" : "no:") + Date.now();
 }
 """
 # Runs in the browser when Load is pressed: says what loading will do and returns
@@ -102,20 +114,31 @@ DOWNLOAD_CONFIRM_JS = """
     const size = parts[2] || "";
     const fit = parts[parts.length - 1] || "";
     const projector = parts.includes("includes the vision projector");
+    const required = parts.find(p => p.startsWith("plus "));
     const html = String(card || "");
     const repo = (/font-weight:600">([^<]+)</.exec(html) || [, "Hugging Face"])[1]
         .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
         .replace(/&quot;/g, '"').replace(/&#x27;/g, "'");
     const lines = [file + " (" + quant + ", " + size + ")" +
                    (projector ? ", including its vision projector (for images)." : ".")];
+    if (required) {
+        lines.push("It also downloads " + required.slice(5) + ": an image model needs them " +
+                   "to read the prompt and draw the picture. They're shared with other " +
+                   "models of the same family, so they download only once.");
+    }
     if (fit.includes("🔴")) {
         lines.push("Warning: it's too big for this GPU, so it would run very slowly or not at all.");
     } else if (fit.includes("🟡")) {
         lines.push("It may not fit entirely on the GPU, so it could run slowly.");
     }
     if (html.includes("🛡 Caution")) {
-        lines.push("⛔ Rated CAUTION: its safety training was removed or weakened, or files " +
-                   "were flagged. Read the reasons on the card before using it.");
+        const why = [...html.matchAll(/class="ops-why"[^>]*>([\\s\\S]*?)<\\/li>/g)]
+            .map(m => "• " + m[1].replace(/<[^>]+>/g, "").replace(/&quot;/g, '"')
+                .replace(/&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+                .replace(/&amp;/g, "&"));
+        lines.push("⛔ Rated CAUTION" + (why.length ? ":\\n" + why.join("\\n") :
+                   ": its safety training was removed or weakened, or files were flagged. " +
+                   "Read the reasons on the card before using it."));
     } else if (html.includes("🛡 Review")) {
         lines.push("⚠️ Not from a trusted source: check the reasons on the card.");
     }
@@ -188,8 +211,9 @@ def to_display(conv):
 
 # ---------- the app ----------
 
-def build_app(engine):
+def build_app(engine, images=None):
     gpu = hardware.detect_gpu()
+    images = images or imagegen.ImageEngine()
 
     def fit_text(model_path, n_ctx):
         if not model_path:
@@ -292,6 +316,53 @@ def build_app(engine):
             download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
             search_state = gr.State([])    # search hits shown, in table order
             all_hits = gr.State([])        # every hit, before the trusted-only filter
+
+        with gr.Tab("Image"):
+            img_engine_md = gr.Markdown(images.describe())
+            with gr.Row():
+                setup_btn = gr.Button("⬇ Set up image generation", variant="primary",
+                                      visible=not images.installed, scale=0, min_width=260)
+            setup_answer = gr.Textbox(visible=False)       # the confirm dialog's yes/no
+            setup_md = gr.Markdown()
+            with gr.Row():
+                with gr.Column(scale=1, min_width=320):
+                    img_model_dd = gr.Dropdown(
+                        label="Image model", choices=imagegen.installed_models(), value=None,
+                        info="Download one on the Discover tab (🎨 rows). Supported: "
+                             + imagekits.supported_names())
+                    img_info_md = gr.Markdown()
+                    parts_btn = gr.Button("⬇ Download missing parts", visible=False)
+                    img_prompt = gr.Textbox(label="Prompt", lines=4,
+                                            placeholder="e.g. a watercolor fox in a snowy "
+                                                        "forest at dawn")
+                    with gr.Accordion("More settings", open=False):
+                        img_negative = gr.Textbox(label="Negative prompt (what to avoid)",
+                                                  lines=2)
+                        with gr.Row():
+                            img_w = gr.Slider(minimum=256, maximum=2048, value=1024, step=64,
+                                              label="Width")
+                            img_h = gr.Slider(minimum=256, maximum=2048, value=1024, step=64,
+                                              label="Height")
+                        img_steps = gr.Slider(minimum=1, maximum=60, value=20, step=1,
+                                              label="Steps",
+                                              info="More steps: more detail, slower")
+                        img_cfg = gr.Slider(minimum=0, maximum=15, value=1.0, step=0.5,
+                                            label="CFG scale",
+                                            info="How strictly to follow the prompt; most "
+                                                 "new models want 1")
+                        img_seed = gr.Number(value=-1, precision=0,
+                                             label="Seed (-1 = random; reuse one to repeat "
+                                                   "a picture)")
+                    with gr.Row():
+                        gen_btn = gr.Button("🎨 Generate", variant="primary")
+                        img_stop_btn = gr.Button("Stop")
+                    img_status_md = gr.Markdown()
+                with gr.Column(scale=2):
+                    img_out = gr.Image(label="Picture", type="pil", interactive=False,
+                                       height=620)
+                    img_gallery = gr.Gallery(label="This session", columns=6, height=180)
+                    gr.Markdown(f"Pictures are saved in `{paths.IMAGES}`")
+            img_session = gr.State([])     # paths of pictures made this session, newest first
 
         # ----- chat tab handlers -----
 
@@ -397,6 +468,7 @@ def build_app(engine):
         def do_quit():
             """Stop the model and the app (there may be no console to close)."""
             engine.unload()
+            images.stop()
             threading.Timer(1.0, lambda: os._exit(0)).start()   # let this reply reach the page
             return "**opStudio has stopped.** You can close this browser tab."
 
@@ -443,9 +515,26 @@ def build_app(engine):
             """{repo id: (variants, projectors, meta) or exception} for the shown hits."""
             return catalog.details_many([h["id"] for h in hits])
 
+        def _is_image(meta):
+            return (meta or {}).get("type") in ("image-gen", "image-edit")
+
+        def _kit(meta):
+            """The image kit for an image-generation model opStudio can run, else None."""
+            if (meta or {}).get("type") != "image-gen":
+                return None
+            return imagekits.kit_for(meta.get("repo"), meta.get("base"))
+
+        def _ctx_for(meta, n_ctx):
+            """Image models have no chat context: their fit is the weights alone."""
+            return 0 if _is_image(meta) else int(n_ctx)
+
         def _pick(details, n_ctx):
             """(best variant or None, projector (name, size) or None) for one repo."""
-            vs, projectors, _ = details
+            vs, projectors, meta = details
+            if _is_image(meta):
+                if _kit(meta) is None:
+                    return None, None            # an image model opStudio can't run
+                return catalog.best_variant(vs, 0, 0, gpu), None
             proj = projectors[0] if projectors else None
             return (catalog.best_variant(vs, proj[1] if proj else 0, int(n_ctx), gpu), proj)
 
@@ -461,7 +550,7 @@ def build_app(engine):
             best_i, best_rank = None, None
             for i, h in enumerate(hits):
                 d = details.get(h["id"])
-                if not isinstance(d, tuple) or d[2]["level"] == "caution":
+                if not isinstance(d, tuple) or d[2]["level"] == "caution" or _is_image(d[2]):
                     continue
                 v, proj = _pick(d, n_ctx)
                 if v is None:
@@ -487,14 +576,19 @@ def build_app(engine):
                     best, size, fit = "❔ unreadable", "", ""
                 else:
                     v, proj = _pick(d, n_ctx)
+                    kit = _kit(m)
                     if v is None:
-                        best, size, fit = "none", "", ""
+                        best = "can't run yet" if _is_image(m) else "none"
+                        size, fit = "", ""
                     else:
                         need = hardware.estimate_need_gb(v.size + (proj[1] if proj else 0),
-                                                         int(n_ctx))
+                                                         _ctx_for(m, n_ctx))
                         best = (("★ " if i == star else "") + v.quant
-                                + (" + 🖼" if proj else ""))
+                                + (" + 🖼" if proj else "") + (" 🎨" if kit else ""))
                         size, fit = _size_text(v, proj), hardware.fit_short(need, gpu)
+                        extra = imagegen.missing_gb(kit) if kit else 0
+                        if extra:
+                            size += f" + {extra:.1f} GB parts"
                 rows.append([emoji, h["id"], modelinfo.type_label(m["type"]).split(" (")[0],
                              maker, catalog.fmt_params(h.get("params")), best, size, fit,
                              catalog.fmt_count(h["downloads"]), str(h["likes"])])
@@ -508,16 +602,27 @@ def build_app(engine):
             if not key:
                 return "", gr.update(value="Download", interactive=False)
             proj = rstate.get("projector") if with_projector else None
+            kit = imagekits.by_recipe(rstate.get("kit")) if rstate.get("kit") else None
             files = rstate["files"][key]
             total = rstate["sizes"][key] + (proj[1] if proj else 0)
-            emoji, label = hardware.fit_badge(hardware.estimate_need_gb(total, int(n_ctx)), gpu)
+            ctx_used = 0 if kit else int(n_ctx)
+            emoji, label = hardware.fit_badge(hardware.estimate_need_gb(total, ctx_used), gpu)
             size_txt = f"{total / hardware.GIB:.1f} GB" + (
                 f" in {len(files)} parts" if len(files) > 1 else "")
             quant = rstate["quants"][key]
-            extra = " · includes the vision projector" if proj else ""
+            extra, button_size = (" · includes the vision projector" if proj else ""), size_txt
+            if kit:
+                missing = imagegen.missing_parts(kit)
+                if missing:
+                    gb = sum(p.gb for p in missing)
+                    extra = (f" · plus {gb:.1f} GB of required parts "
+                             f"({', '.join(p.label for p in missing)})")
+                    button_size = f"{size_txt} + {gb:.1f} GB parts"
+                else:
+                    extra = " · its other parts are already downloaded"
             return (f"**Selected:** `{key}` (the best file for your GPU) · {quant} · "
                     f"{size_txt}{extra} · {emoji} {label}",
-                    gr.update(value=f"⬇ Download {quant} ({size_txt})", interactive=True))
+                    gr.update(value=f"⬇ Download {quant} ({button_size})", interactive=True))
 
         def _filtered(hits, only_trusted, n_ctx, selected=None):
             """Outputs: message, repo table, shown hits."""
@@ -532,7 +637,8 @@ def build_app(engine):
             note += (". **Best file for you** is the highest-quality file that fits fully on "
                      "your GPU; 🟡/🔴 means even the usual Q4_K_M doesn't. ★ marks the best "
                      "pick overall: the biggest model here that fits fully. 🖼 = includes the vision "
-                     "projector, ⬇ = downloads, ♥ = likes.")
+                     "projector, 🎨 = an image model for the Image tab (its text encoder and VAE "
+                     "download with it), ⬇ = downloads, ♥ = likes.")
             return note, gr.update(value=_repo_table(shown, n_ctx, selected), visible=True), shown
 
         def on_trusted_toggle(hits, only_trusted, n_ctx, rstate):
@@ -582,12 +688,18 @@ def build_app(engine):
             card = modelinfo.card_html(meta)
             if not vs:
                 return (table, card + "<p>No GGUF files in this repo.</p>") + _cleared()[1:]
+            if _is_image(meta) and _kit(meta) is None:
+                return (table, card + "<p>opStudio can't run this image model yet. On the "
+                        f"Image tab it can run: {imagekits.supported_names()}.</p>") \
+                    + _cleared()[1:]
             best, proj = _pick((vs, projectors, meta), n_ctx)
+            kit = _kit(meta)
             rstate = {"repo": repo, "meta": meta, "order": [v.key for v in vs],
                       "files": {v.key: v.files for v in vs},
                       "sizes": {v.key: v.size for v in vs},
                       "quants": {v.key: v.quant for v in vs},
-                      "projector": list(proj) if proj else None, "best": best.key}
+                      "projector": list(proj) if proj else None, "best": best.key,
+                      "kit": kit.recipe if kit else None}
             if proj:
                 proj_upd = gr.update(visible=True, value=True,
                                      label=f"🖼 Also download the vision projector ({proj[0]}, "
@@ -611,7 +723,10 @@ def build_app(engine):
             vs = [catalog.Variant(key=k, quant=rstate["quants"][k], files=rstate["files"][k],
                                   size=rstate["sizes"][k]) for k in rstate["order"]]
             proj = rstate.get("projector")
-            best = catalog.best_variant(vs, proj[1] if proj else 0, int(n_ctx), gpu)
+            if rstate.get("kit"):            # image models: context length doesn't apply
+                best = catalog.best_variant(vs, 0, 0, gpu)
+            else:
+                best = catalog.best_variant(vs, proj[1] if proj else 0, int(n_ctx), gpu)
             rstate = dict(rstate, best=best.key)
             sel_text, btn = _selection(rstate, n_ctx, with_projector)
             return repo_upd, rstate, sel_text, btn
@@ -621,34 +736,52 @@ def build_app(engine):
             """Runs after the browser's confirm dialog; does nothing unless it said yes.
 
             Outputs: download message, Chat tab model list, Download button (busy while
-            downloading)."""
+            downloading), Image tab model list."""
             if not str(answer or "").startswith("yes"):
-                yield gr.update(), gr.update(), gr.update()   # cancelled: nothing downloaded
+                yield (gr.update(),) * 4                    # cancelled: nothing downloaded
                 return
             key = (rstate or {}).get("best")
             if not key or key not in rstate.get("files", {}):
                 raise gr.Error("Click a model in the table first.")
             repo = rstate["repo"]
+            kit = imagekits.by_recipe(rstate.get("kit")) if rstate.get("kit") else None
             projector = rstate["projector"][0] if with_projector and rstate.get("projector") else None
             ready = _selection(rstate, n_ctx, with_projector)[1]
-            yield (f"⬇ Downloading `{key}` from **{repo}**… big files take a while; the bar "
-                   "shows how far along it is. You can keep using the Chat tab meanwhile.",
-                   gr.update(), gr.update(value="⏳ Downloading…", interactive=False))
+            parts = imagegen.missing_parts(kit) if kit else []
+            also = (" and the parts it needs (" + ", ".join(p.label for p in parts) + ")"
+                    if parts else "")
+            yield (f"⬇ Downloading `{key}`{also} from Hugging Face… big files take a while; "
+                   "the bar shows how far along it is. You can keep using the other tabs "
+                   "meanwhile.",
+                   gr.update(), gr.update(value="⏳ Downloading…", interactive=False),
+                   gr.update())
             try:
-                path = catalog.download(repo, rstate["files"][key], projector, rstate.get("meta"))
+                if kit:
+                    path = imagegen.download_model(repo, rstate["files"][key], kit,
+                                                   rstate.get("meta"))
+                else:
+                    path = catalog.download(repo, rstate["files"][key], projector,
+                                            rstate.get("meta"))
             except Exception as e:
                 hint = ""
                 if "gated" in str(e).lower() or "401" in str(e) or "403" in str(e):
                     hint = ("\n\nThis model is gated: accept its license on huggingface.co, "
                             "then set an `HF_TOKEN` environment variable and restart opStudio.")
                 gr.Warning(f"Download of {key} failed: see the details under the button.")
-                yield f"❌ Download failed: {e}{hint}", gr.update(), ready
+                yield f"❌ Download failed: {e}{hint}", gr.update(), ready, gr.update()
+                return
+            if kit:
+                gr.Info(f"✅ {key} downloaded: it's ready on the Image tab.")
+                yield (f"✅ Downloaded to `{path}` — it's selected on the **Image** tab; "
+                       "type a prompt there and press Generate.",
+                       gr.update(), _selection(rstate, n_ctx, with_projector)[1],
+                       gr.update(choices=imagegen.installed_models(), value=path))
                 return
             extra = " with its vision projector (🖼 images enabled)" if projector else ""
             gr.Info(f"✅ {key} downloaded: it's selected on the Chat tab, press Load.")
             yield (f"✅ Downloaded to `{path}`{extra} — it's selected on the Chat tab; "
                    "press Load.",
-                   gr.update(choices=catalog.local_models(), value=path), ready)
+                   gr.update(choices=catalog.local_models(), value=path), ready, gr.update())
 
         selection_area = [repo_card, projector_cb, repo_state, selected_md, download_btn]
         gr.on([search_btn.click, search_tb.submit], do_search, [search_tb, ctx, trusted_cb],
@@ -663,6 +796,145 @@ def build_app(engine):
         download_btn.click(None, [selected_md, repo_card], download_answer,
                            js=DOWNLOAD_CONFIRM_JS).then(
             do_download, [download_answer, repo_state, projector_cb, ctx],
-            [download_md, model_dd, download_btn])
+            [download_md, model_dd, download_btn, img_model_dd])
+
+        # ----- image tab handlers -----
+
+        def _engine_ui():
+            return images.describe(), gr.update(visible=not images.installed)
+
+        def do_setup(answer, progress=gr.Progress()):
+            """Outputs: setup message, engine line, setup button."""
+            if not str(answer or "").startswith("yes"):
+                yield gr.update(), gr.update(), gr.update()
+                return
+            if images.installing:
+                gr.Info("The image engine is already being set up.")
+                yield gr.update(), gr.update(), gr.update()
+                return
+            images.installing = True
+            yield ("⬇ Downloading stable-diffusion.cpp from GitHub… this can take a few "
+                   "minutes.", gr.update(), gr.update(value="⏳ Setting up…", interactive=False))
+            try:
+                def show(done, total, label):
+                    if total:
+                        progress(done / total, desc=f"{label}: {done / 1e6:.0f} of "
+                                                    f"{total / 1e6:.0f} MB")
+                fetch_sd.install(show)
+            except Exception as e:
+                gr.Warning("Setting up image generation failed: see the details.")
+                yield (f"❌ Setup failed:\n\n```\n{e}\n```", images.describe(),
+                       gr.update(value="⬇ Set up image generation", interactive=True))
+                return
+            finally:
+                images.installing = False
+            gr.Info("✅ Image generation is set up.")
+            yield ("✅ Image generation is set up. Download an image model on the Discover "
+                   "tab (🎨 rows), then come back here.", images.describe(),
+                   gr.update(visible=False))
+
+        def on_img_model(path):
+            """Outputs: info text, missing-parts button, width, height, steps, CFG."""
+            kit = imagegen.kit_of(path) if path else None
+            if kit is None:
+                return ("", gr.update(visible=False), gr.update(), gr.update(), gr.update(),
+                        gr.update())
+            missing = imagegen.missing_parts(kit)
+            lines = [f"**{kit.name}** · sd.cpp recipe `{kit.recipe}`"]
+            if kit.note:
+                lines.append(kit.note)
+            if missing:
+                lines.append("⚠️ Not downloaded yet: " + ", ".join(
+                    f"{p.label} ({p.gb:.1f} GB)" for p in missing))
+            steps = gr.update(value=kit.steps, interactive=not kit.fixed_steps,
+                              info="Fixed by this model's schedule" if kit.fixed_steps
+                              else "More steps: more detail, slower")
+            return ("\n\n".join(lines),
+                    gr.update(visible=bool(missing),
+                              value=f"⬇ Download missing parts "
+                                    f"({sum(p.gb for p in missing):.1f} GB)"),
+                    gr.update(value=kit.size), gr.update(value=kit.size), steps,
+                    gr.update(value=kit.cfg))
+
+        def do_parts(path, progress=gr.Progress(track_tqdm=True)):
+            """Outputs: info text, missing-parts button, image model list."""
+            kit = imagegen.kit_of(path) if path else None
+            if kit is None:
+                raise gr.Error("Pick an image model first.")
+            missing = imagegen.missing_parts(kit)
+            yield ("⬇ Downloading " + ", ".join(p.label for p in missing) + "…",
+                   gr.update(interactive=False), gr.update())
+            try:
+                for part in missing:
+                    imagegen.download_part(part)
+            except Exception as e:
+                gr.Warning("Downloading the parts failed: see the details.")
+                yield (f"❌ Download failed: {e}", gr.update(interactive=True), gr.update())
+                return
+            gr.Info("✅ All parts downloaded: ready to generate.")
+            info, btn = on_img_model(path)[:2]
+            yield (info, btn, gr.update(choices=imagegen.installed_models(), value=path))
+
+        def do_generate(path, prompt, negative, width, height, steps, cfg, seed, session):
+            """Outputs: status, picture, gallery, session list, Generate button."""
+            ready = gr.update(value="🎨 Generate", interactive=True)
+            busy = gr.update(value="⏳ Generating…", interactive=False)
+            session = list(session or [])
+            if not images.installed:
+                gr.Warning("Set up image generation first (the button at the top).")
+                yield gr.update(), gr.update(), gr.update(), session, ready
+                return
+            if not path:
+                gr.Warning("Pick an image model first (download one on the Discover tab).")
+                yield gr.update(), gr.update(), gr.update(), session, ready
+                return
+            if not (prompt or "").strip():
+                gr.Warning("Type a prompt first: describe the picture you want.")
+                yield gr.update(), gr.update(), gr.update(), session, ready
+                return
+            note = ""
+            if engine.loaded:
+                note = ("\n\nA chat model is loaded and using GPU memory, so this can be "
+                        "slower. Unload it on the Chat tab to give the GPU to images.")
+            first = "⏳ Starting the image engine…" if not images.running else "⏳ Starting…"
+            yield first + note, gr.update(), gr.update(), session, busy
+            try:
+                for ev in images.generate(path, prompt.strip(), negative, width, height,
+                                          steps, cfg, seed):
+                    if ev.get("done"):
+                        session = [ev["image"]] + session
+                        gr.Info("✅ Picture ready.")
+                        yield (f"✅ Done in {ev['elapsed_s']:.0f} s · seed {ev['seed']} · "
+                               f"saved as `{Path(ev['image']).name}`",
+                               ev["image"], session, session, ready)
+                        return
+                    pic = imagegen.preview_image(ev["preview"]) if ev.get("preview") else None
+                    yield (imagegen.describe_progress(ev) + note,
+                           pic if pic is not None else gr.update(), gr.update(), session, busy)
+            except Exception as e:
+                text = str(e)
+                if text == "Stopped.":
+                    yield "⏹ Stopped.", gr.update(), gr.update(), session, ready
+                    return
+                gr.Warning("The picture couldn't be made: see the details under Generate.")
+                yield (f"❌ {text}", gr.update(), gr.update(), session, ready)
+
+        def do_img_stop():
+            if images.job_id:
+                images.cancel()
+                gr.Info("Stopping the picture…")
+            else:
+                gr.Info("Nothing is being generated.")
+
+        setup_btn.click(None, None, setup_answer, js=SETUP_CONFIRM_JS).then(
+            do_setup, setup_answer, [setup_md, img_engine_md, setup_btn])
+        img_model_dd.change(on_img_model, img_model_dd,
+                            [img_info_md, parts_btn, img_w, img_h, img_steps, img_cfg])
+        parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])
+        gr.on([gen_btn.click, img_prompt.submit], do_generate,
+              [img_model_dd, img_prompt, img_negative, img_w, img_h, img_steps, img_cfg,
+               img_seed, img_session],
+              [img_status_md, img_out, img_gallery, img_session, gen_btn])
+        img_stop_btn.click(do_img_stop, None, None)
 
     return demo

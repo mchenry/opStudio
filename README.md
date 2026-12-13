@@ -4,14 +4,17 @@ A small, LM Studio–style app for running open-weight language models locally,
 written in Python. Built for a Windows 11 PC with an NVIDIA GPU (developed with
 an RTX 3080 in mind), and it also runs on macOS/Linux.
 
-- **Discover:** search Hugging Face for GGUF models, see every quantization with
-  its size and a 🟢/🟡/🔴 "fits in your VRAM" estimate, download with progress.
+- **Discover:** search Hugging Face for GGUF models. One table lists them with the
+  best file for your GPU, its size and a 🟢/🟡/🔴 "fits in your VRAM" estimate;
+  click a row to download it.
 - **Chat:** load a model onto the GPU, chat with streaming replies,
   tokens/second stats, collapsible "thinking" for reasoning models, a system
   prompt, and sampling settings.
 - **Images:** with a vision model (Gemma 3, Qwen-VL, Mistral Small…) downloaded
   together with its `mmproj` vision projector, attach or paste images in the
   message box and ask about them. Models that can see are marked 🖼.
+- **Image generation:** an Image tab that paints pictures from a prompt with
+  stable-diffusion.cpp (Qwen-Image 2.1, Z-Image, FLUX.1), with a live preview.
 - **History:** every conversation is saved as JSON in `chats/` (images in
   `chats/images/`) and can be reopened.
 - **Local API:** while a model is loaded, an OpenAI-compatible endpoint runs at
@@ -51,9 +54,8 @@ start.bat
 ```
 
 A browser tab opens at <http://127.0.0.1:7860>. Go to **Discover**, search for
-something like `qwen3 8b`, click a repository row, click a file row (the
-**Q4_K_M** file is chosen for you), download it, then **Load** it
-on the **Chat** tab.
+something like `qwen3 8b`, click a row (opStudio picks the best file for your
+GPU), download it, then **Load** it on the **Chat** tab.
 
 Update llama.cpp later with `setup.bat --force`.
 
@@ -69,12 +71,15 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 
 | File | Role |
 |---|---|
-| `opstudio/app.py` | Gradio UI: Chat and Discover tabs |
+| `opstudio/app.py` | Gradio UI: Chat, Discover and Image tabs |
 | `opstudio/engine.py` | Starts/stops `llama-server` and streams replies from it; optional in-process `llama-cpp-python` backend |
 | `opstudio/catalog.py` | Hugging Face search, quantization listing, downloads, local model library |
 | `opstudio/hardware.py` | GPU detection via `nvidia-smi` and the VRAM-fit estimate |
 | `opstudio/chats.py` | Saving and loading conversations |
 | `opstudio/fetch_llama.py` | Downloads the official llama.cpp Windows build |
+| `opstudio/imagegen.py` | Starts `sd-server`, sends image jobs, streams progress and previews; image model library |
+| `opstudio/imagekits.py` | The image model families opStudio can run and the companion files each needs |
+| `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
 
 **Why llama-server instead of llama-cpp-python by default?** Official llama.cpp
 releases include prebuilt Windows CUDA binaries for every version, so new model
@@ -91,6 +96,7 @@ To use the in-process backend instead, install a CUDA build of
 ```
 start.bat --port 7861          UI port (default 7860)
 start.bat --api-port 8082      local API port (default 8081)
+start.bat --image-port 8092    image engine port (default 8091)
 start.bat --host 0.0.0.0       expose the UI on your network (no login — be careful)
 start.bat --backend python     use llama-cpp-python in-process
 start.bat --no-browser
@@ -98,6 +104,7 @@ start.bat --no-browser
 
 Environment variables:
 - `OPSTUDIO_MODELS`: store models somewhere else (e.g. a bigger drive).
+- `OPSTUDIO_IMAGE_MODELS`: the same for image models.
 - `HF_TOKEN`: Hugging Face token for gated models (Llama, Gemma); accept the
   model's license on huggingface.co first.
 
@@ -120,8 +127,9 @@ Every model, in search results, on the Discover tab and on the Chat tab, shows:
 - **Who made it** (e.g. Qwen (Alibaba), Google, Meta), taken from the repo's listed
   base model, and who **packaged** it if that's someone else (e.g. unsloth).
 - **What type** it is: Text, Vision (reads images), Image generation/editing,
-  Embeddings, Speech. opStudio runs Text and Vision; other types are labelled
-  "can't run this type yet".
+  Embeddings, Speech. opStudio runs Text and Vision models on the Chat tab and the
+  image-generation families listed under *Generating images* on the Image tab;
+  other types are labelled "can't run this type yet".
 - A **🛡 safety tile** rating where the model came from:
   - ✅ **Trusted source:** published by the maker, or a straight conversion of the
     maker's original by a well-known converter.
@@ -159,9 +167,52 @@ each image costs many tokens of context. The projector adds 0.5–1.5 GB of VRAM
 which the fit estimate includes. Image input needs the default llama.cpp server
 backend (not `--backend python`).
 
+## Generating images
+
+The **Image** tab paints pictures from a text prompt with
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), a sibling
+project of llama.cpp. opStudio runs its `sd-server` the same way it runs
+`llama-server`: as a separate process, local only, started the first time you
+press Generate and stopped when you quit.
+
+1. On the **Image** tab, press **⬇ Set up image generation** once. It downloads the
+   official stable-diffusion.cpp build for your computer into `bin\sd.cpp\`: the
+   CUDA 12 build on Windows with an NVIDIA GPU (about 1 GB with its CUDA runtime),
+   Vulkan on Linux, Metal on Apple Silicon (about 50 MB), or a CPU build.
+   (`python -m opstudio.fetch_sd --force` updates it later.)
+2. On **Discover**, search for an image model, e.g. `qwen-image-2.1-turbo` or
+   `z-image-turbo`. Image models opStudio can run are marked **🎨**. Unlike chat
+   models, an image GGUF holds only the diffusion model: it also needs a **text
+   encoder** (reads the prompt) and a **VAE** (turns the result into pixels).
+   opStudio downloads these with the model; they're shared by the models of a
+   family, so they download only once.
+3. Back on **Image**, pick the model, type a prompt and press **🎨 Generate**. A
+   live preview shows while it paints; finished pictures appear in the gallery and
+   are saved in `images\`. **More settings** has the negative prompt, size, steps,
+   CFG scale and seed (reuse a seed to repeat a picture).
+
+| Family | Text encoder + VAE (downloaded automatically) | Notes |
+|---|---|---|
+| Qwen-Image 2.1 Turbo | Qwen3-VL-8B (5.0 GB) + Qwen-Image 2.1 VAE (0.7 GB) | Fixed 8 steps, fast |
+| Qwen-Image 2.1 | the same | 20 steps by default |
+| Z-Image Turbo | Qwen3-4B (2.5 GB) + FLUX VAE (0.3 GB) | 9 steps, small and quick |
+| FLUX.1 schnell / dev | CLIP-L (0.25 GB) + T5-XXL (9.8 GB) + FLUX VAE | T5 runs from system RAM |
+
+Image models live in `image-models\` (sorted into the `diffusion_models`,
+`text_encoders` and `vae` folders sd-server expects), separate from chat models.
+sd-server keeps parts it isn't using in system RAM (`--offload-to-cpu`), so a
+Qwen-Image Q8_0 file works on a 10 GB card, and it frees its memory after 10 idle
+minutes. If a chat model is loaded it shares the GPU and pictures come out slower:
+unload it on the Chat tab first. Image editing (Qwen-Image-Edit, FLUX Kontext) and
+other families show as "can't run yet"; the list is `KITS` in
+`opstudio/imagekits.py`, which names the sd-server recipe for each family.
+
 ## Troubleshooting
 
 - **Load failed:** the message shows the end of `logs\llama-server.log`, which has
   the full llama.cpp output.
 - **"No inference engine found":** run `setup.bat` (or `setup.bat --force`).
-- **Port in use:** another opStudio or LM Studio server is running; use `--api-port`.
+- **Port in use:** another opStudio or LM Studio server is running; use `--api-port`
+  (or `--image-port` for the image engine).
+- **A picture fails:** the message shows the end of `logs\sd-server.log`. Out of
+  memory: unload the chat model, pick a smaller quantization, or lower the size.
