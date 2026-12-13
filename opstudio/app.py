@@ -25,12 +25,14 @@ EMPTY_INPUT = {"text": "", "files": []}
 # width, every row shown, long names wrapped inside their cells.
 CSS = """
 #ops-repo-table table.ops-table { width: 100%; table-layout: fixed; border-collapse: collapse;
-  margin: 0; font-size: var(--text-sm); }
+  margin: 0; font-size: var(--text-sm); border: none !important; border-radius: 0; }
 #ops-repo-table .ops-table caption { caption-side: top; text-align: left;
   padding: 0 0 6px; color: var(--body-text-color-subdued); }
 #ops-repo-table .ops-table th, #ops-repo-table .ops-table td { padding: 5px 6px;
   text-align: left; vertical-align: top; overflow-wrap: anywhere;
   border: none; border-bottom: 1px solid var(--border-color-primary); }
+#ops-repo-table .ops-table tr, #ops-repo-table .ops-table thead,
+#ops-repo-table .ops-table tbody { border: none !important; }
 #ops-repo-table .ops-table th { font-weight: 600; background: var(--table-even-background-fill); }
 #ops-repo-table .ops-table tbody tr { cursor: pointer; background: var(--table-even-background-fill); }
 #ops-repo-table .ops-table tbody tr:nth-child(odd) { background: var(--table-odd-background-fill); }
@@ -39,7 +41,7 @@ CSS = """
 """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
-REPO_WIDTHS = [4, 25, 9, 10, 7, 13, 12, 5, 8, 7]     # % of the table width per column
+REPO_WIDTHS = [4, 25, 8, 10, 7, 13, 12, 9, 6, 6]     # % of the table width per column
 REPO_ID_COL = 1
 # Runs once when the page loads. A click on a row of the Discover table marks it at once
 # and sends its repo id (plus a timestamp, so clicking the same row again still counts)
@@ -332,7 +334,9 @@ def build_app(engine, images=None):
             trusted_cb = gr.Checkbox(value=True, label="Show only ✅ trusted sources "
                                      "(the model's maker, or a well-known converter of the original)")
             search_md = gr.Markdown()
-            repo_table = gr.HTML(visible=False, elem_id="ops-repo-table")
+            # No frame, no padding, no height limit: the page itself scrolls, not the table.
+            repo_table = gr.HTML(visible=False, elem_id="ops-repo-table", container=False,
+                                 padding=False)
             # Row clicks arrive here from PICK_ROW_JS: "<repo id>|<timestamp>". In the page
             # but not shown ("hidden"), so the script can find it.
             repo_pick = gr.Textbox(visible="hidden", elem_id="ops-repo-pick")
