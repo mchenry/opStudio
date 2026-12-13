@@ -31,6 +31,43 @@ CSS = """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
 REPO_ID_COL = 1
+# Runs in the browser when Download is pressed: shows what's about to be downloaded and
+# returns "yes:<time>" or "no:<time>" (the time makes every answer a change).
+DOWNLOAD_CONFIRM_JS = """
+(selected, card) => {
+    const text = String(selected || "").trim();
+    const file = (/`(.+?)`/.exec(text) || [])[1];
+    if (!file) {
+        window.alert("Click a model in the table first.");
+        return "no:" + Date.now();
+    }
+    const parts = text.split(" · ");
+    const quant = parts[1] || "";
+    const size = parts[2] || "";
+    const fit = parts[parts.length - 1] || "";
+    const projector = parts.includes("includes the vision projector");
+    const html = String(card || "");
+    const repo = (/font-weight:600">([^<]+)</.exec(html) || [, "Hugging Face"])[1]
+        .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"').replace(/&#x27;/g, "'");
+    const lines = [file + " (" + quant + ", " + size + ")" +
+                   (projector ? ", including its vision projector (for images)." : ".")];
+    if (fit.includes("🔴")) {
+        lines.push("Warning: it's too big for this GPU, so it would run very slowly or not at all.");
+    } else if (fit.includes("🟡")) {
+        lines.push("It may not fit entirely on the GPU, so it could run slowly.");
+    }
+    if (html.includes("🛡 Caution")) {
+        lines.push("⛔ Rated CAUTION: its safety training was removed or weakened, or files " +
+                   "were flagged. Read the reasons on the card before using it.");
+    } else if (html.includes("🛡 Review")) {
+        lines.push("⚠️ Not from a trusted source: check the reasons on the card.");
+    }
+    lines.push("It's saved on this computer. Large files can take a while to download.");
+    const ok = window.confirm("Download from " + repo + "?\\n\\n" + lines.join("\\n\\n"));
+    return (ok ? "yes:" : "no:") + Date.now();
+}
+"""
 SAFETY_LEGEND = (
     "🛡 **Safety tile:** ✅ trusted source (the maker, or a well-known converter of the "
     "maker's original) · ⚠️ review (unknown uploader, community fine-tune, few downloads) · "
@@ -194,6 +231,7 @@ def build_app(engine):
             projector_cb = gr.Checkbox(value=True, visible=False)
             selected_md = gr.Markdown()
             download_btn = gr.Button("Download", variant="primary", interactive=False)
+            download_answer = gr.Textbox(visible=False)   # the confirm dialog's yes/no
             download_md = gr.Markdown(f"Models are stored in `{paths.MODELS}`")
             search_state = gr.State([])    # search hits shown, in table order
             all_hits = gr.State([])        # every hit, before the trusted-only filter
@@ -486,7 +524,11 @@ def build_app(engine):
             sel_text, btn = _selection(rstate, n_ctx, with_projector)
             return repo_upd, rstate, sel_text, btn
 
-        def do_download(rstate, with_projector, progress=gr.Progress(track_tqdm=True)):
+        def do_download(answer, rstate, with_projector,
+                        progress=gr.Progress(track_tqdm=True)):
+            """Runs after the browser's confirm dialog; does nothing unless it said yes."""
+            if not str(answer or "").startswith("yes"):
+                return gr.update(), gr.update()            # cancelled: nothing downloaded
             key = (rstate or {}).get("best")
             if not key or key not in rstate.get("files", {}):
                 raise gr.Error("Click a model in the table first.")
@@ -515,6 +557,8 @@ def build_app(engine):
                            [selected_md, download_btn])
         ctx.change(on_ctx_change, [search_state, repo_state, ctx, projector_cb],
                    [repo_table, repo_state, selected_md, download_btn])
-        download_btn.click(do_download, [repo_state, projector_cb], [download_md, model_dd])
+        download_btn.click(None, [selected_md, repo_card], download_answer,
+                           js=DOWNLOAD_CONFIRM_JS).then(
+            do_download, [download_answer, repo_state, projector_cb], [download_md, model_dd])
 
     return demo
