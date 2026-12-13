@@ -31,6 +31,62 @@ CSS = """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
 REPO_ID_COL = 1
+# Quit feedback in the browser: cover the page at once, then say when it has stopped
+# (the server is gone afterwards, so the page can't update itself any more).
+QUIT_START_JS = """
+() => {
+    let box = document.getElementById("ops-quit");
+    if (!box) {
+        box = document.createElement("div");
+        box.id = "ops-quit";
+        box.style.cssText = "position:fixed;inset:0;z-index:10000;display:flex;" +
+            "align-items:center;justify-content:center;flex-direction:column;gap:12px;" +
+            "background:rgba(15,23,42,0.88);color:#fff;font:600 22px system-ui,sans-serif;" +
+            "text-align:center;padding:24px";
+        document.body.appendChild(box);
+    }
+    box.innerHTML = "<div>⏻ Stopping opStudio…</div>" +
+        "<div style='font-weight:400;font-size:16px;opacity:0.8'>Unloading the model.</div>";
+}
+"""
+QUIT_DONE_JS = """
+() => {
+    const box = document.getElementById("ops-quit");
+    if (box) box.innerHTML = "<div>✅ opStudio has stopped.</div>" +
+        "<div style='font-weight:400;font-size:16px;opacity:0.8'>You can close this tab. " +
+        "Start opStudio again from its shortcut.</div>";
+}
+"""
+# Runs in the browser when Load is pressed: says what loading will do and returns
+# "yes:<time>" or "no:<time>" (the time makes every answer a change).
+LOAD_CONFIRM_JS = """
+(path, status, fit, ctx, ngl) => {
+    if (!path) {
+        window.alert("Pick a model first (download one on the Discover tab).");
+        return "no:" + Date.now();
+    }
+    const name = String(path).split(/[\\\\/]/).pop();
+    const loaded = (/✅ \\*\\*(.+?)\\*\\*/.exec(String(status || "")) || [])[1];
+    const layers = Number(ngl) < 0 ? "all" : String(ngl);
+    const lines = ["Context " + Number(ctx).toLocaleString() + " tokens · GPU layers: " + layers + "."];
+    if (loaded === name) {
+        lines.push("It's already loaded: this reloads it with these settings.");
+    } else if (loaded) {
+        lines.push("This replaces " + loaded + " (one model at a time). " +
+                   "A reply that is still being written stops.");
+    }
+    fit = String(fit || "");
+    if (fit.includes("🔴")) {
+        lines.push("Warning: it probably doesn't fit in GPU memory, so loading may fail " +
+                   "or it may run very slowly. Try a smaller context or fewer GPU layers.");
+    } else if (fit.includes("🟡")) {
+        lines.push("It may not fit entirely on the GPU, so it could run slowly.");
+    }
+    lines.push("Loading takes a minute or so.");
+    const ok = window.confirm("Load " + name + "?\\n\\n" + lines.join("\\n\\n"));
+    return (ok ? "yes:" : "no:") + Date.now();
+}
+"""
 # Runs in the browser when Download is pressed: shows what's about to be downloaded and
 # returns "yes:<time>" or "no:<time>" (the time makes every answer a change).
 DOWNLOAD_CONFIRM_JS = """
@@ -180,6 +236,7 @@ def build_app(engine):
                         load_btn = gr.Button("Load", variant="primary")
                         unload_btn = gr.Button("Unload")
                     status_md = gr.Markdown(engine.status())
+                    load_answer = gr.Textbox(visible=False)   # the confirm dialog's yes/no
                     with gr.Accordion("Generation settings", open=False):
                         system = gr.Textbox(value=DEFAULT_SYSTEM, label="System prompt", lines=3)
                         temperature = gr.Slider(minimum=0, maximum=2, value=0.7, step=0.05,
@@ -240,6 +297,9 @@ def build_app(engine):
 
         def refresh_models(current):
             choices = catalog.local_models()
+            n = len(choices)
+            gr.Info(f"{n} downloaded model{'s' if n != 1 else ''} found." if n else
+                    "No downloaded models yet: get one on the Discover tab.")
             values = {v for _, v in choices}
             return gr.update(choices=choices, value=current if current in values else None)
 
@@ -249,20 +309,32 @@ def build_app(engine):
             return modelinfo.card_html(catalog.local_meta(model_path),
                                        title=Path(model_path).name)
 
-        def do_load(model_path, n_ctx, n_gpu):
+        def do_load(answer, model_path, n_ctx, n_gpu):
+            """Runs after the browser's confirm dialog; does nothing unless it said yes."""
+            ready = gr.update(value="Load", interactive=True)
+            if not str(answer or "").startswith("yes"):
+                yield gr.update(), gr.update()            # cancelled: nothing changes
+                return
             if not model_path:
                 raise gr.Error("Pick a model first (download one on the Discover tab).")
-            yield "⏳ Loading… a large model can take a minute."
+            name = Path(model_path).name
+            yield (f"⏳ Loading **{name}**… a large model can take a minute.",
+                   gr.update(value="⏳ Loading…", interactive=False))
             try:
                 engine.load(model_path, int(n_ctx), int(n_gpu),
                             catalog.find_projector(model_path))
             except Exception as e:   # show the reason (e.g. out of VRAM) in the UI
-                yield f"❌ Load failed:\n\n```\n{e}\n```"
+                gr.Warning(f"Couldn't load {name}: see the details under the Load button.")
+                yield f"❌ Load failed:\n\n```\n{e}\n```", ready
                 return
-            yield engine.status()
+            gr.Info(f"✅ {name} is loaded: start chatting.")
+            yield engine.status(), ready
 
         def do_unload():
+            name = engine.model_name
             engine.unload()
+            gr.Info(f"{name} unloaded: its GPU memory is free again." if name else
+                    "No model was loaded.")
             return engine.status()
 
         def respond(mm, conv, cid, sys_prompt, temp, tp, max_tok):
@@ -303,6 +375,7 @@ def build_app(engine):
             chats.save(cid, current, sys_prompt, engine.model_name)
 
         def new_chat():
+            gr.Info("Started a new chat.")
             return [], [], None, ""
 
         def open_chat(cid):
@@ -315,6 +388,10 @@ def build_app(engine):
         def delete_chat(cid):
             if cid:
                 chats.delete(cid)
+                gr.Info("Chat deleted.")
+            else:
+                gr.Info("This chat isn't saved yet, so there's nothing to delete. "
+                        "It was cleared.")
             return [], [], None, gr.update(choices=chats.choices(), value=None)
 
         def do_quit():
@@ -323,11 +400,14 @@ def build_app(engine):
             threading.Timer(1.0, lambda: os._exit(0)).start()   # let this reply reach the page
             return "**opStudio has stopped.** You can close this browser tab."
 
-        quit_btn.click(do_quit, None, quit_md)
+        quit_btn.click(None, js=QUIT_START_JS).then(do_quit, None, quit_md).then(
+            None, js=QUIT_DONE_JS)
         refresh_btn.click(refresh_models, model_dd, model_dd)
         gr.on([model_dd.change, ctx.change], fit_text, [model_dd, ctx], fit_md)
         model_dd.change(show_model_card, model_dd, model_card)
-        load_btn.click(do_load, [model_dd, ctx, ngl], status_md)
+        load_btn.click(None, [model_dd, status_md, fit_md, ctx, ngl], load_answer,
+                       js=LOAD_CONFIRM_JS).then(
+            do_load, [load_answer, model_dd, ctx, ngl], [status_md, load_btn])
         unload_btn.click(do_unload, None, status_md)
 
         reply = msg.submit(respond,
@@ -467,15 +547,27 @@ def build_app(engine):
                     gr.update(value="Download", interactive=False))
 
         def do_search(query, n_ctx, only_trusted):
-            """Outputs: message, repo table, shown hits, all hits, then the selection area."""
+            """Outputs: message, repo table, shown hits, all hits, the selection area, then
+            the Search button (busy while searching)."""
+            ready = gr.update(value="Search", interactive=True)
+            busy = gr.update(value="⏳ Searching…", interactive=False)
+            keep = (gr.update(),) * 8
+            q = (query or "").strip()
+            yield (f"🔎 Searching Hugging Face for **{q}**…" if q else
+                   "🔎 Loading the most downloaded models…",) + keep + (busy,)
             try:
                 hits = catalog.search(query, limit=50)
             except Exception as e:
-                return (f"❌ Search failed: {e}", gr.update(visible=False), [], []) + _cleared()
+                yield (f"❌ Search failed: {e}", gr.update(visible=False), [], []) + \
+                    _cleared() + (ready,)
+                return
             if not hits:
-                return ("No GGUF repos found — try fewer or different words.",
-                        gr.update(visible=False), [], []) + _cleared()
-            return _filtered(hits, only_trusted, n_ctx) + (hits,) + _cleared()
+                yield ("No GGUF repos found — try fewer or different words.",
+                       gr.update(visible=False), [], []) + _cleared() + (ready,)
+                return
+            n = sum(h["meta"]["level"] == "trusted" for h in hits) if only_trusted else len(hits)
+            yield (f"🔎 Found {n} models; checking which file suits your GPU…",) + keep + (busy,)
+            yield _filtered(hits, only_trusted, n_ctx) + (hits,) + _cleared() + (ready,)
 
         def on_repo_select(hits, n_ctx, evt: gr.SelectData):
             """Outputs: repo table, then the selection area."""
@@ -524,16 +616,24 @@ def build_app(engine):
             sel_text, btn = _selection(rstate, n_ctx, with_projector)
             return repo_upd, rstate, sel_text, btn
 
-        def do_download(answer, rstate, with_projector,
+        def do_download(answer, rstate, with_projector, n_ctx,
                         progress=gr.Progress(track_tqdm=True)):
-            """Runs after the browser's confirm dialog; does nothing unless it said yes."""
+            """Runs after the browser's confirm dialog; does nothing unless it said yes.
+
+            Outputs: download message, Chat tab model list, Download button (busy while
+            downloading)."""
             if not str(answer or "").startswith("yes"):
-                return gr.update(), gr.update()            # cancelled: nothing downloaded
+                yield gr.update(), gr.update(), gr.update()   # cancelled: nothing downloaded
+                return
             key = (rstate or {}).get("best")
             if not key or key not in rstate.get("files", {}):
                 raise gr.Error("Click a model in the table first.")
             repo = rstate["repo"]
             projector = rstate["projector"][0] if with_projector and rstate.get("projector") else None
+            ready = _selection(rstate, n_ctx, with_projector)[1]
+            yield (f"⬇ Downloading `{key}` from **{repo}**… big files take a while; the bar "
+                   "shows how far along it is. You can keep using the Chat tab meanwhile.",
+                   gr.update(), gr.update(value="⏳ Downloading…", interactive=False))
             try:
                 path = catalog.download(repo, rstate["files"][key], projector, rstate.get("meta"))
             except Exception as e:
@@ -541,15 +641,18 @@ def build_app(engine):
                 if "gated" in str(e).lower() or "401" in str(e) or "403" in str(e):
                     hint = ("\n\nThis model is gated: accept its license on huggingface.co, "
                             "then set an `HF_TOKEN` environment variable and restart opStudio.")
-                return f"❌ Download failed: {e}{hint}", gr.update()
+                gr.Warning(f"Download of {key} failed: see the details under the button.")
+                yield f"❌ Download failed: {e}{hint}", gr.update(), ready
+                return
             extra = " with its vision projector (🖼 images enabled)" if projector else ""
-            return (f"✅ Downloaded to `{path}`{extra} — it's selected on the Chat tab; "
-                    "press Load.",
-                    gr.update(choices=catalog.local_models(), value=path))
+            gr.Info(f"✅ {key} downloaded: it's selected on the Chat tab, press Load.")
+            yield (f"✅ Downloaded to `{path}`{extra} — it's selected on the Chat tab; "
+                   "press Load.",
+                   gr.update(choices=catalog.local_models(), value=path), ready)
 
         selection_area = [repo_card, projector_cb, repo_state, selected_md, download_btn]
         gr.on([search_btn.click, search_tb.submit], do_search, [search_tb, ctx, trusted_cb],
-              [search_md, repo_table, search_state, all_hits] + selection_area)
+              [search_md, repo_table, search_state, all_hits] + selection_area + [search_btn])
         trusted_cb.change(on_trusted_toggle, [all_hits, trusted_cb, ctx, repo_state],
                           [search_md, repo_table, search_state])
         repo_table.select(on_repo_select, [search_state, ctx], [repo_table] + selection_area)
@@ -559,6 +662,7 @@ def build_app(engine):
                    [repo_table, repo_state, selected_md, download_btn])
         download_btn.click(None, [selected_md, repo_card], download_answer,
                            js=DOWNLOAD_CONFIRM_JS).then(
-            do_download, [download_answer, repo_state, projector_cb], [download_md, model_dd])
+            do_download, [download_answer, repo_state, projector_cb, ctx],
+            [download_md, model_dd, download_btn])
 
     return demo
