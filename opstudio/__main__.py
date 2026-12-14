@@ -189,11 +189,32 @@ def _handle_running(host, port, url, open_browser):
     return True
 
 
+def _prepare_https(config_path):
+    """The certificate for HTTPS: cert_file/key_file from opstudio.ini if set, else
+    opStudio's own. Problems stop the start with a message (as a pop-up when there's
+    no console)."""
+    from . import config, tls
+    cert_file = key_file = ""
+    try:
+        cfg = config.load(config_path or config.CONFIG, headless=False)
+        cert_file, key_file = cfg.cert_file, cfg.key_file
+    except config.ConfigError:
+        pass                             # no or broken opstudio.ini: opStudio's own certificate
+    try:
+        return tls.prepare(cert_file, key_file)
+    except tls.TLSError as e:
+        raise RuntimeError(str(e)) from None
+
+
 def main():
     ap = argparse.ArgumentParser(prog="opstudio", description="Run local GGUF models.")
     ap.add_argument("--host", default="127.0.0.1",
                     help="UI address (default local only; 0.0.0.0 exposes it on your network)")
     ap.add_argument("--port", type=int, default=7860, help="UI port")
+    ap.add_argument("--https", choices=["auto", "yes", "no"], default="auto",
+                    help="serve the page over HTTPS (auto: when --host opens it to the "
+                         "network; uses cert_file/key_file from opstudio.ini if set, else "
+                         "a certificate opStudio makes)")
     ap.add_argument("--api-port", type=int, default=None,
                     help="port for llama-server's OpenAI-compatible API (default 8081; "
                          "headless mode: api_port in opstudio.ini)")
@@ -213,7 +234,12 @@ def main():
     if args.headless:
         from .headless import run
         sys.exit(run(args.config, args.backend, args.api_port))
-    url = f"http://127.0.0.1:{args.port}/?__theme=dark"     # dark mode by default
+    local_only = args.host in ("127.0.0.1", "localhost", "::1")
+    served = None
+    if args.https == "yes" or (args.https == "auto" and not local_only):
+        served = _prepare_https(args.config)
+    scheme = "https" if served else "http"
+    url = f"{scheme}://127.0.0.1:{args.port}/?__theme=dark"     # dark mode by default
     if _already_running(args.host, args.port):
         if not _handle_running(args.host, args.port, url, not args.no_browser):
             return
@@ -235,7 +261,14 @@ def main():
     demo.queue().launch(server_name=args.host, server_port=args.port,
                         prevent_thread_lock=True,   # so the tab can open in dark mode
                         # lets the chat show saved images and the Image tab its pictures
-                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)])
+                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)],
+                        **(served.launch_args() if served else {}))
+    if not local_only:
+        print(f"opStudio is open to the network at {scheme}://<this computer's address>:"
+              f"{args.port}", flush=True)
+        for line in (served.notes() if served else
+                     ["⚠️ --https no: the page travels unencrypted on the network."]):
+            print(f"  {line}", flush=True)
     if startup:
         startup.start()              # in the background: the page is usable meanwhile
     if not args.no_browser:

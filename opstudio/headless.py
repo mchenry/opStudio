@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import catalog, config, hardware, paths
+from . import catalog, config, hardware, paths, tls
 from . import progress as progress_mod
 from .engine import Engine, ServerBackend
 
@@ -56,8 +56,9 @@ def _network_addresses():
     return [a for a in found if not a.startswith("127.")]
 
 
-def _serve_page(engine, settings):
-    """Serve the opStudio page (model already loaded) until Ctrl+C or Quit."""
+def _serve_page(engine, settings, served=None):
+    """Serve the opStudio page (model already loaded) until Ctrl+C or Quit. served: the
+    HTTPS certificate (tls.Served), or None for plain http."""
     from . import __main__ as launcher      # running.json, so a later start finds us
     from .app import build_app
     from .imagegen import ImageEngine
@@ -71,12 +72,19 @@ def _serve_page(engine, settings):
                         auth=auth, auth_message="opStudio: sign in with the username and "
                                                 "password from opstudio.ini.",
                         prevent_thread_lock=True, quiet=True,
-                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)])
-    say(f"   The opStudio page: http://127.0.0.1:{settings.ui_port}  (this computer)")
+                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)],
+                        **(served.launch_args() if served else {}))
+    scheme = "https" if served else "http"
+    say(f"   The opStudio page: {scheme}://127.0.0.1:{settings.ui_port}  (this computer)")
     if settings.page == "network":
         for addr in _network_addresses():
-            say(f"                      http://{addr}:{settings.ui_port}  (other computers "
-                "on this network)")
+            say(f"                      {scheme}://{addr}:{settings.ui_port}  (other "
+                "computers on this network)")
+    for line in (served.notes() if served else []):
+        say(f"   {line}")
+    if settings.page == "network" and not served:
+        say("   ⚠️ https = no: the page and your password travel unencrypted on the network.")
+    if settings.page == "network":
         say(f"   Sign in as “{settings.username}” with the password from opstudio.ini. "
             "Windows may ask to allow Python through the firewall: allow it on private "
             "networks.")
@@ -194,6 +202,12 @@ def run(config_path=None, backend="auto", api_port=None):
             raise HeadlessError(
                 f"Port {port} is already in use (opStudio may already be running). Stop "
                 f"it first (stop-opStudio.bat), or set another {what} in opstudio.ini.")
+        served = None
+        if settings.page != "off" and settings.use_https:
+            try:
+                served = tls.prepare(settings.cert_file, settings.key_file)
+            except tls.TLSError as e:
+                raise HeadlessError(str(e)) from e
         model = resolve_model(settings)
         engine = Engine(backend, settings.api_port)
         if engine.backend is None:
@@ -221,7 +235,7 @@ def run(config_path=None, backend="auto", api_port=None):
         "-d \"{\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"Hi\\\"}]}\"")
     if settings.page != "off":
         try:
-            return _serve_page(engine, settings)
+            return _serve_page(engine, settings, served)
         finally:
             engine.unload()
             say("Stopped.")

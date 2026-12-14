@@ -32,11 +32,18 @@ class Settings:
     ui_port: int = 7860
     username: str = "opstudio"
     password: str = ""
+    https: str = "auto"         # auto = HTTPS when page = network; yes; no
+    cert_file: str = ""         # your own certificate (else opStudio makes one)
+    key_file: str = ""
     path: Path = CONFIG
 
     @property
     def page_host(self):
         return "0.0.0.0" if self.page == "network" else "127.0.0.1"
+
+    @property
+    def use_https(self):
+        return self.https == "yes" or (self.https == "auto" and self.page == "network")
 
 
 MIN_PASSWORD = 8
@@ -107,6 +114,16 @@ def load(path=CONFIG, headless=True):
                 f"In {path.name}, [ui] page = network opens the opStudio page to other "
                 "computers, so it needs a password: set “password =” under [ui] to at "
                 f"least {MIN_PASSWORD} characters (or use page = local or off).")
+    https = get("ui", "https", "auto").lower()
+    https = {"true": "yes", "on": "yes", "1": "yes", "false": "no", "off": "no",
+             "0": "no"}.get(https, https)
+    if https not in ("auto", "yes", "no"):
+        raise ConfigError(f"In {path.name}, [ui] https must be auto, yes or no, "
+                          f"not “{https}”.")
+    cert_file, key_file = get("ui", "cert_file"), get("ui", "key_file")
+    if bool(cert_file) != bool(key_file):
+        raise ConfigError(f"In {path.name}, [ui] cert_file and key_file go together: set "
+                          "both (your own certificate) or neither (opStudio makes one).")
     return Settings(
         model=model, file=get("model", "file"),
         context=number("model", "context", 8192, 512, 1_048_576),
@@ -116,4 +133,5 @@ def load(path=CONFIG, headless=True):
         api_port=number("server", "api_port", 8081, 1, 65535),
         page=page, ui_port=number("ui", "port", 7860, 1, 65535),
         username=username, password=password,
+        https=https, cert_file=cert_file, key_file=key_file,
         path=path)

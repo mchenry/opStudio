@@ -13,6 +13,7 @@ IMAGES = HOME / "images"          # generated pictures
 CHATS = HOME / "chats"
 BIN = HOME / "bin"
 LOGS = HOME / "logs"
+CERTS = HOME / "certs"     # the HTTPS certificate for the network page
 
 
 def ensure():

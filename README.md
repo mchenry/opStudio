@@ -115,6 +115,7 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/headless.py` | Headless mode: finds (or downloads) the model in `opstudio.ini`, loads it, serves the API |
 | `opstudio/config.py` | Reads `opstudio.ini` (template: `opstudio.example.ini`) |
 | `opstudio/startup.py` | The normal app's model load at start, from `opstudio.ini` |
+| `opstudio/tls.py` | HTTPS for the network page: makes and renews its certificate |
 | `opstudio/version.py` | The running version (git commit and a code fingerprint) for the header and the launcher |
 | `opstudio/winjob.py` | Windows: ties the engines to opStudio so they stop when it does |
 
@@ -134,7 +135,8 @@ To use the in-process backend instead, install a CUDA build of
 start.bat --port 7861          UI port (default 7860)
 start.bat --api-port 8082      local API port (default 8081)
 start.bat --image-port 8092    image engine port (default 8091)
-start.bat --host 0.0.0.0       expose the UI on your network (no login — be careful)
+start.bat --host 0.0.0.0       expose the UI on your network over HTTPS (no login — be careful)
+start.bat --https no           with --host 0.0.0.0: plain http instead
 start.bat --backend python     use llama-cpp-python in-process
 start.bat --no-browser
 start.bat --headless           no browser page: serve the API only (see Headless mode)
@@ -247,19 +249,24 @@ runs on this one:
    won't start. The password is stored in `opstudio.ini` as plain text, so use one
    you don't use anywhere else.
 2. **Start `headless.bat`.** Besides the API address, it prints the page's
-   addresses, e.g.:
+   addresses and its certificate's fingerprint, e.g.:
 
    ```
-      The opStudio page: http://127.0.0.1:7860  (this computer)
-                         http://192.168.1.23:7860  (other computers on this network)
+      The opStudio page: https://127.0.0.1:7860  (this computer)
+                         https://192.168.1.23:7860  (other computers on this network)
+      HTTPS with opStudio's own certificate. Each browser warns the first time (“not private”): …
+      Its fingerprint (SHA-256), to check what the browser shows: 2D:89:2A:…
       Sign in as “opstudio” with the password from opstudio.ini.
    ```
 
    The first time, Windows may ask whether to let Python through the firewall:
    allow it on **private** networks.
-3. **On the other computer, open that address** (the `192.168…` one) in a browser
-   and sign in. The model from `opstudio.ini` is already loaded on the Chat tab;
-   everything else works as usual (Discover, Image, loading another model).
+3. **On the other computer, open that address** (the `https://192.168…` one) in a
+   browser. The first time, the browser warns that the connection isn't private
+   (see [HTTPS](#https) below): choose **Advanced → Proceed** (Chrome, Edge) or
+   **Show Details → visit this website** (Safari, iPhone). Then sign in. The model
+   from `opstudio.ini` is already loaded on the Chat tab; everything else works as
+   usual (Discover, Image, loading another model).
 4. **Stop it** with Ctrl+C in the headless window, **⏻ Quit** on the page, or
    `stop-opStudio.bat`.
 
@@ -267,12 +274,47 @@ Safety:
 - Anyone who signs in can do everything opStudio can: chat, download and load
   models, make pictures, read saved chats, and stop it. Share the login only with
   people you'd let use this computer that way.
-- Use it on a network you trust (home or office). The page uses plain `http`, so on
-  a shared network others could see the traffic. Don't forward the port on your
+- Use it on a network you trust (home or office). Don't forward the port on your
   router to reach it from the internet; use a VPN for that.
 - The API (`:8081`) stays on this computer only, even with `page = network`.
 - `page = local` serves the page on this computer only (no login needed, though you
   can set one).
+
+### HTTPS
+
+With `page = network` the page uses **HTTPS** by default, so the page, your
+password and your chats are encrypted on the network.
+
+- **opStudio's own certificate (the default).** opStudio makes it the first time,
+  for this computer's names and network addresses, and keeps it in the `certs`
+  folder (renewed when the computer's address changes or after about a year).
+  Because no certificate authority vouches for it, each browser warns once that the
+  connection "isn't private"; continue past the warning as in step 3. To be sure
+  you're talking to your opStudio, compare the **fingerprint** the headless window
+  prints with the one the browser shows (click the warning or padlock → certificate
+  → SHA-256 fingerprint).
+- **Your own certificate (no warnings).** Make one the browsers trust and set both
+  files under `[ui]`:
+
+  ```ini
+  cert_file = C:\certs\opstudio.pem
+  key_file = C:\certs\opstudio-key.pem
+  ```
+
+  Two easy ways: **mkcert** (`mkcert -install`, then
+  `mkcert 192.168.1.23 mypc.local localhost`; install its root certificate on each
+  phone or laptop too), or **Tailscale**, whose `tailscale cert` gives a certificate
+  browsers already trust, for its `….ts.net` address.
+- **Turning it off:** `https = no` serves plain `http` (the page and password then
+  travel unencrypted). `https = yes` uses HTTPS for `page = local` too.
+- **The normal opStudio** uses HTTPS the same way when started with
+  `start.bat --host 0.0.0.0` (it then has no login, so prefer headless mode with
+  `page = network`); `--https no` turns it off.
+- HTTPS needs the `cryptography` package, added to `requirements.txt` for this. If
+  opStudio says it's missing after an update, run `setup.bat` again.
+- The page on this computer only (`page = local`, the normal opStudio) stays plain
+  `http`: browsers already treat `127.0.0.1` as secure, and it never leaves the
+  computer. The API stays plain `http` on this computer only.
 
 ## Fitting models on a 10 GB card
 
