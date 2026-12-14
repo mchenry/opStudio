@@ -223,7 +223,9 @@ class Engine:
     def describe(self):
         if self.backend is None:
             return f"⚠️ {self.problem}"
-        where = f" (`{self.backend.exe}`)" if isinstance(self.backend, ServerBackend) else ""
+        # the path is in its own span so phones can hide it (it's long)
+        where = (f'<span class="ops-path"> (<code>{self.backend.exe}</code>)</span>'
+                 if isinstance(self.backend, ServerBackend) else "")
         return f"**Engine:** {self.backend.name}{where}"
 
     def load(self, model_path, n_ctx, n_gpu_layers, projector=None):

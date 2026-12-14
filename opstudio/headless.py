@@ -129,9 +129,9 @@ def _download(repo, settings):
     return Path(path)
 
 
-def resolve_model(settings):
+def resolve_model(settings, download=True):
     """The local .gguf to load for settings.model: a path, a downloaded file's name,
-    or a Hugging Face repo id (downloaded if needed)."""
+    or a Hugging Face repo id (downloaded if needed, unless download=False)."""
     m = settings.model
     p = Path(m).expanduser()
     if p.suffix.lower() == ".gguf" and (p.is_absolute() or p.parent != Path(".")):
@@ -163,6 +163,9 @@ def resolve_model(settings):
             raise HeadlessError(f"{repo} has several downloaded files: "
                                 + ", ".join(p.name for p in local)
                                 + ". Name one under “file” in opstudio.ini.")
+        if not download:
+            raise HeadlessError(f"{repo} isn't downloaded yet. Download it on the Discover "
+                                "tab (or start headless.bat once, which downloads it).")
         return _download(repo, settings).resolve()
     raise HeadlessError(f"“{m}” isn't a model file name (ending in .gguf), a path, or a "
                         "Hugging Face repo (like unsloth/Qwen3-8B-GGUF).")

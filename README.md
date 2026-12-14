@@ -114,6 +114,7 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
 | `opstudio/headless.py` | Headless mode: finds (or downloads) the model in `opstudio.ini`, loads it, serves the API |
 | `opstudio/config.py` | Reads `opstudio.ini` (template: `opstudio.example.ini`) |
+| `opstudio/startup.py` | The normal app's model load at start, from `opstudio.ini` |
 | `opstudio/version.py` | The running version (git commit and a code fingerprint) for the header and the launcher |
 | `opstudio/winjob.py` | Windows: ties the engines to opStudio so they stop when it does |
 
@@ -205,8 +206,27 @@ Notes:
   (or give headless mode another `api_port`). If the port is busy, it says so and
   stops.
 - `opstudio.ini` is yours: it's not in git, so pulling updates never changes it.
+- The normal opStudio uses `opstudio.ini` too ([below](#loading-a-model-at-start)).
 - Only chat models (Text and Vision) load from `opstudio.ini`; to make pictures,
   use the page (`page = local` or `network`, below).
+
+### Loading a model at start
+
+Once `opstudio.ini` names a model, the normal opStudio (`opStudio.bat`,
+`start.bat`) loads it when it starts, too, so it's ready on the Chat tab:
+
+- The page opens at once and the model loads in the background. The Chat tab shows
+  **⏳ Loading … from `opstudio.ini`**, then the model, with *Loaded when opStudio
+  started, from `opstudio.ini`*. You can still load a different one by hand.
+- It only loads a model that's already downloaded. If `model` is a repo that isn't
+  here yet, the Chat tab says so: download it on Discover (or start `headless.bat`
+  once, which downloads it).
+- If something's wrong in `opstudio.ini`, or the model can't load, the Chat tab says
+  why, and opStudio works as usual.
+- It uses `context`, `gpu_layers`, `vision` and `api_port` from the file. The `[ui]`
+  section is for headless mode only.
+- Don't want it? Set `load_at_start = no` under `[model]`, or leave `model =`
+  empty. Without an `opstudio.ini`, opStudio starts with no model loaded, as before.
 
 ### Using the page from another computer
 

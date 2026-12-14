@@ -205,8 +205,8 @@ def main():
                     help="no browser page: load the model named in opstudio.ini and serve "
                          "the local API until stopped")
     ap.add_argument("--config", default=None,
-                    help="settings file for headless mode (default: opstudio.ini in the "
-                         "opStudio folder)")
+                    help="settings file: the model to load at start, and for headless "
+                         "mode (default: opstudio.ini in the opStudio folder)")
     args = ap.parse_args()
 
     paths.ensure()
@@ -221,18 +221,23 @@ def main():
     from .app import build_app       # imported late so --help is fast
     from .engine import Engine
     from .imagegen import ImageEngine
+    from .startup import StartupLoad
 
-    engine = Engine(args.backend, args.api_port or 8081)
+    # opstudio.ini (if any) names a model to load now, and the API port
+    engine, startup = StartupLoad.from_config(lambda port: Engine(args.backend, port),
+                                              args.config, args.api_port)
     images = ImageEngine(args.image_port)
     atexit.register(engine.unload)   # never leave llama-server holding VRAM
     atexit.register(images.stop)     # ...or sd-server
-    demo = build_app(engine, images)
+    demo = build_app(engine, images, startup)
     _write_running(args.port)
     atexit.register(_clear_running)
     demo.queue().launch(server_name=args.host, server_port=args.port,
                         prevent_thread_lock=True,   # so the tab can open in dark mode
                         # lets the chat show saved images and the Image tab its pictures
                         allowed_paths=[str(paths.CHATS), str(paths.IMAGES)])
+    if startup:
+        startup.start()              # in the background: the page is usable meanwhile
     if not args.no_browser:
         webbrowser.open(url)
     demo.block_thread()

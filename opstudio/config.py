@@ -26,6 +26,7 @@ class Settings:
     context: int = 8192
     gpu_layers: int = -1
     vision: bool = True
+    load_at_start: bool = True  # the normal app loads the model when it starts, too
     api_port: int = 8081
     page: str = "off"           # the opStudio page while headless: off, local or network
     ui_port: int = 7860
@@ -53,7 +54,9 @@ def ensure(path=CONFIG):
     return True
 
 
-def load(path=CONFIG):
+def load(path=CONFIG, headless=True):
+    """Read opstudio.ini. headless=False (the normal app): an empty model is fine
+    (nothing to load) and the [ui] page settings, headless-only, aren't checked."""
     path = Path(path)
     cp = configparser.ConfigParser(inline_comment_prefixes=("#", ";"), interpolation=None)
     try:
@@ -80,20 +83,22 @@ def load(path=CONFIG):
         return value
 
     model = get("model", "model")
-    if not model:
+    if not model and headless:
         raise ConfigError(f"{path.name} doesn't say which model to load yet. Open it in a "
                           "text editor and fill in “model =” under [model] (the file "
                           "explains the choices).")
-    vision_raw = get("model", "vision", "yes").lower()
-    if vision_raw not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
-        raise ConfigError(f"In {path.name}, [model] vision must be yes or no, "
-                          f"not “{vision_raw}”.")
+    def yes_no(section, key, default="yes"):
+        raw = get(section, key, default).lower()
+        if raw not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
+            raise ConfigError(f"In {path.name}, [{section}] {key} must be yes or no, "
+                              f"not “{raw}”.")
+        return raw in ("yes", "true", "1", "on")
     page = get("ui", "page", "off").lower()
     if page not in ("off", "local", "network"):
         raise ConfigError(f"In {path.name}, [ui] page must be off, local or network, "
                           f"not “{page}”.")
     username, password = get("ui", "username", "opstudio"), get("ui", "password")
-    if page == "network":
+    if page == "network" and headless:
         if not username:
             raise ConfigError(f"In {path.name}, [ui] username can't be empty when page = "
                               "network.")
@@ -106,7 +111,8 @@ def load(path=CONFIG):
         model=model, file=get("model", "file"),
         context=number("model", "context", 8192, 512, 1_048_576),
         gpu_layers=number("model", "gpu_layers", -1, -1, 1000),
-        vision=vision_raw in ("yes", "true", "1", "on"),
+        vision=yes_no("model", "vision"),
+        load_at_start=yes_no("model", "load_at_start"),
         api_port=number("server", "api_port", 8081, 1, 65535),
         page=page, ui_port=number("ui", "port", 7860, 1, 65535),
         username=username, password=password,

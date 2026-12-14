@@ -39,6 +39,32 @@ CSS = """
 #ops-repo-table .ops-table tbody tr:nth-child(odd) { background: var(--table-odd-background-fill); }
 #ops-repo-table .ops-table tbody tr:hover { background: var(--background-fill-secondary); }
 #ops-repo-table .ops-table tbody tr.sel { background: rgba(99,102,241,0.28); font-weight: 600; }
+
+/* Phones and other narrow screens. The computer layout above is unchanged. */
+@media (max-width: 640px) {
+  /* Discover: five columns (safety, model, best file, size, fit), whole words */
+  #ops-repo-table table.ops-table { table-layout: auto; font-size: var(--text-xs); }
+  #ops-repo-table .ops-table col { width: auto !important; }
+  #ops-repo-table .ops-table th:nth-child(3), #ops-repo-table .ops-table td:nth-child(3),
+  #ops-repo-table .ops-table th:nth-child(4), #ops-repo-table .ops-table td:nth-child(4),
+  #ops-repo-table .ops-table th:nth-child(5), #ops-repo-table .ops-table td:nth-child(5),
+  #ops-repo-table .ops-table th:nth-child(9), #ops-repo-table .ops-table td:nth-child(9),
+  #ops-repo-table .ops-table th:nth-child(10), #ops-repo-table .ops-table td:nth-child(10) {
+    display: none; }
+  #ops-repo-table .ops-table th, #ops-repo-table .ops-table td {
+    overflow-wrap: break-word; padding: 6px 4px; }
+  /* Chat: the conversation first, sized to the screen; the model controls below */
+  .ops-chat-row { flex-direction: column-reverse !important; }
+  #ops-chatbot { height: 48vh !important; max-height: 48vh !important; }
+  /* Image: the picture sized to the screen */
+  #ops-picture { height: auto !important; }
+  #ops-picture img { max-height: 60vh; }
+  /* Header: a small Quit button; no long engine path */
+  #ops-quit-btn { min-width: max-content !important; width: auto !important;
+    flex-grow: 0 !important; height: auto !important; white-space: nowrap;
+    align-self: flex-start; padding: 6px 10px; }
+  #ops-hw .ops-path { display: none; }
+}
 """
 REPO_HEADERS = ["🛡", "Model", "Type", "By", "Params", "Best file", "Size", "Fit",
                 "⬇", "♥"]   # short: the legend above the table explains them
@@ -301,9 +327,15 @@ def _relay(gen, wrap):
             return stop.value
         yield wrap(msg)
 
-def build_app(engine, images=None):
+def build_app(engine, images=None, startup=None):
+    """startup: a startup.StartupLoad when opstudio.ini names a model to load at start
+    (its progress and outcome show in the Chat tab's status line)."""
     gpu = hardware.detect_gpu()
     images = images or imagegen.ImageEngine()
+
+    def chat_status():
+        """The Chat tab's status: the engine's, plus what the startup load did."""
+        return startup.status() if startup else engine.status()
 
     def fit_text(model_path, n_ctx):
         if not model_path:
@@ -322,18 +354,19 @@ def build_app(engine, images=None):
 
     with gr.Blocks(title="opStudio", css=CSS,
                    js=f"() => {{ ({DARK_JS.strip()})(); ({PICK_ROW_JS.strip()})(); }}") as demo:
-        with gr.Row(equal_height=True):
+        with gr.Row(equal_height=True, elem_id="ops-header"):
             gr.Markdown(f"# opStudio\nRun open models locally · version `{version.label()}`")
             quit_btn = gr.Button("⏻ Quit opStudio", variant="stop", size="sm", scale=0,
+                                 elem_id="ops-quit-btn",
                                  min_width=160)
         quit_md = gr.Markdown()
-        gr.Markdown(f"{hardware.gpu_summary(gpu)}  \n{engine.describe()}")
+        gr.Markdown(f"{hardware.gpu_summary(gpu)}  \n{engine.describe()}", elem_id="ops-hw")
         conv_state = gr.State([])
         chat_id = gr.State(None)
         repo_state = gr.State({})     # {"files": {variant key: [files]}, "meta": {...}}
 
         with gr.Tab("Chat"):
-            with gr.Row():
+            with gr.Row(elem_classes=["ops-chat-row"]):    # phones: chat first (CSS)
                 with gr.Column(scale=1, min_width=320):
                     model_dd = gr.Dropdown(label="Model", choices=catalog.local_models(),
                                            value=None,
@@ -350,7 +383,9 @@ def build_app(engine, images=None):
                     with gr.Row():
                         load_btn = gr.Button("Load", variant="primary")
                         unload_btn = gr.Button("Unload")
-                    status_md = gr.Markdown(engine.status())
+                    status_md = gr.Markdown(chat_status())
+                    # refreshes the Chat tab while the startup load (opstudio.ini) runs
+                    startup_timer = gr.Timer(2.0, active=bool(startup and startup.busy))
                     load_answer = gr.Textbox(visible=False)   # the confirm dialog's yes/no
                     with gr.Accordion("Generation settings", open=False):
                         system = gr.Textbox(value=DEFAULT_SYSTEM, label="System prompt", lines=3)
@@ -367,7 +402,8 @@ def build_app(engine, images=None):
                             new_btn = gr.Button("New chat")
                             delete_btn = gr.Button("Delete this chat", variant="stop")
                 with gr.Column(scale=3):
-                    chatbot = gr.Chatbot(label="Chat", height=620, **CHATBOT_KW)
+                    chatbot = gr.Chatbot(label="Chat", height=620, elem_id="ops-chatbot",
+                                         **CHATBOT_KW)
                     with gr.Row():
                         msg = gr.MultimodalTextbox(
                             placeholder="Type a message and press Enter · attach or paste images "
@@ -433,7 +469,7 @@ def build_app(engine, images=None):
                     img_status_md = gr.Markdown()
                 with gr.Column(scale=2):
                     img_out = gr.Image(label="Picture", type="pil", interactive=False,
-                                       height=620)
+                                       height=620, elem_id="ops-picture")
                     use_btn = gr.Button("✏️ Edit or rework this picture", size="sm",
                                         visible=False)
                     img_gallery = gr.Gallery(label="This session", columns=6, height=180)
@@ -1134,15 +1170,23 @@ def build_app(engine, images=None):
             another browser). Outputs: model list, context, GPU layers, status."""
             choices = catalog.local_models()
             if not engine.loaded:
-                return gr.update(choices=choices), gr.update(), gr.update(), engine.status()
+                return gr.update(choices=choices), gr.update(), gr.update(), chat_status()
             path = str(Path(engine.model_path).resolve())
             if path not in [c[1] for c in choices]:
                 choices = [(Path(path).name, path)] + choices
             return (gr.update(choices=choices, value=path),
                     gr.update(value=min(max(int(engine.n_ctx), 1024), 65536)),
-                    gr.update(value=engine.n_gpu_layers), engine.status())
+                    gr.update(value=engine.n_gpu_layers), chat_status())
 
         demo.load(on_page_open, None, [model_dd, ctx, ngl, status_md])
+
+        def on_startup_tick():
+            """Every 2 s while the startup load runs; stops itself when it's done."""
+            busy = bool(startup and startup.busy)
+            return on_page_open() + (gr.Timer(active=busy),)
+
+        startup_timer.tick(on_startup_tick, None,
+                           [model_dd, ctx, ngl, status_md, startup_timer])
         parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])
         gr.on([gen_btn.click, img_prompt.submit], do_generate,
               [img_model_dd, img_prompt, img_negative, img_w, img_h, img_steps, img_cfg,
