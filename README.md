@@ -17,6 +17,8 @@ an RTX 3080 in mind), and it also runs on macOS/Linux.
   stable-diffusion.cpp (Qwen-Image 2.1, Z-Image, FLUX.1), with a live preview. It
   can also rework a picture you give it, or edit it by instruction ("make the sky
   stormy") with Qwen-Image 2.1 or FLUX.1 Kontext.
+- **Video generation:** a Video tab that makes short clips from a prompt, or
+  animates a picture, with Wan 2.1 / 2.2 on the same engine as images.
 - **History:** every conversation is saved as JSON in `chats/` (images in
   `chats/images/`) and can be reopened.
 - **Local API:** while a model is loaded, an OpenAI-compatible endpoint runs at
@@ -73,7 +75,8 @@ GPU), download it, then **Load** it on the **Chat** tab.
    saved in `images\`.
 5. To change a picture, upload it in **Start from a picture** (or press **✏️** under
    one you made), choose **Edit it as instructed**, type what to change, and
-   **🎨 Generate**. See [Editing and reworking a picture](#editing-and-reworking-a-picture).
+   **🎨 Generate**. To combine two pictures, add the second under **Picture 2**.
+   See [Editing and reworking a picture](#editing-and-reworking-a-picture).
 
 **To run headless** (no browser window; full guide: [Headless mode](#headless-mode)):
 
@@ -111,6 +114,7 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/fetch_llama.py` | Downloads the official llama.cpp Windows build |
 | `opstudio/imagegen.py` | Starts `sd-server`, sends image jobs, streams progress and previews; image model library |
 | `opstudio/imagekits.py` | The image model families opStudio can run and the companion files each needs |
+| `opstudio/library.py` | Lists saved pictures and videos; deletes one (only inside `images\` or `videos\`) |
 | `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
 | `opstudio/headless.py` | Headless mode: finds (or downloads) the model in `opstudio.ini`, loads it, serves the API |
 | `opstudio/config.py` | Reads `opstudio.ini` (template: `opstudio.example.ini`) |
@@ -425,9 +429,13 @@ The example uses Qwen-Image 2.1 Turbo, which fits a 10 GB card and is fast.
    - The first picture takes longer, because the engine starts and loads the model.
    - The status shows each stage ("Painting · step 4 of 8") and a live preview.
    - **Stop** cancels the picture in progress.
-6. **Find your pictures.** The finished picture appears large, and in the
-   **This session** gallery below. Every picture is saved as a PNG in `images\`,
-   named with the time and seed, e.g. `20261213-142501-seed123456.png`.
+6. **Find your pictures.** The finished picture appears large, and first in the
+   **Your pictures** strip below, which shows every saved picture, newest first.
+   Click one there to show it large again. Every picture is saved as a PNG in
+   `images\`, named with the time and seed, e.g. `20261213-142501-seed123456.png`.
+7. **Delete one you don't want.** Show it large (click it in the strip), press
+   **🗑 Delete this picture** and **OK**. It's deleted from `images\` for good, not
+   moved to the Recycle Bin, and the next newest picture shows.
 
 ### Settings
 
@@ -486,12 +494,29 @@ The example uses Qwen-Image 2.1 Turbo, set up as in
    preview. The first edit takes longer, because the engine also loads the vision
    projector.
 6. **Keep going or start over.**
-   - The result goes to the gallery and `images\` like any other picture.
+   - The result goes to the **Your pictures** strip and `images\` like any other
+     picture.
    - To change it further, press **✏️** under it: it moves into **Start from a
      picture** with Edit still chosen.
    - Didn't come out right? Press **🎨 Generate** again for a different try (with
      **Seed** at −1), or reword the instruction.
    - Remove the picture (**✕** on the box) to go back to painting from a prompt.
+
+#### Combine two pictures
+
+With **Edit it as instructed** chosen, a second box appears: **Picture 2**. Put a
+second picture there (upload, paste, or drag) and say how to combine them, calling
+them *picture 1* (the top box) and *picture 2*:
+
+- *put the person from picture 1 into the scene in picture 2*
+- *dress the man in picture 1 in the jacket from picture 2*
+- *put the logo from picture 2 on the mug in picture 1*
+
+The status shows "combining your 2 pictures". The result has the shape of picture
+1, so put the one whose framing you want to keep there. Qwen-Image 2.1 (Turbo too)
+is the best at this; FLUX.1 Kontext accepts two but often follows mostly the first.
+A second picture makes each try slower and needs more GPU memory. Picture 2 is
+used only for editing: **Rework it** ignores it.
 
 #### Rework a picture
 
@@ -526,6 +551,41 @@ unload it on the Chat tab first. Other families, and other editing models such a
 Qwen-Image-Edit (Qwen-Image 2.1 edits by itself), show as "can't run yet"; the list
 is `KITS` in `opstudio/imagekits.py`, which names the sd-server recipe for each
 family.
+
+## Generating video
+
+The **Video** tab makes short clips (a few seconds) from a prompt, or animates a
+picture you give it. It runs on the image engine (stable-diffusion.cpp's
+`sd-server`), so there's nothing extra to install: set up image generation on the
+Image tab once, and video works too.
+
+1. Open the **Video** tab and pick a model. The first time, press **⬇ Download**
+   next to it (it fetches the model and the parts it needs; parts shared between
+   models are downloaded once).
+2. Optionally add a start picture (it becomes the first frame).
+3. Type a prompt that describes the motion, e.g. *a red fox trots through fresh
+   snow, slow camera pan, soft morning light*, and press **🎬 Generate**.
+
+A preview frame shows while it works; the finished clip plays in the page and is
+saved in `videos\`. Expect minutes per clip on an RTX 3080: the defaults
+(832×480, 2–3 seconds) are a good start. More frames or a bigger size take much
+longer. Unload any chat model first so the video gets the whole GPU.
+
+To watch an earlier clip, pick it in **Saved videos** under the player (newest
+first). To delete the one that's showing, press **🗑 Delete this video** and **OK**:
+it's deleted from `videos\` for good, not moved to the Recycle Bin.
+
+| Model | Download (all parts) | Start picture | Notes |
+|---|---|---|---|
+| Wan 2.2 TI2V 5B | about 9 GB | optional | The all-rounder: text or picture to video, 24 fps |
+| Wan 2.1 T2V 1.3B | about 7 GB | — | Smallest and fastest; text to video only |
+| Wan 2.1 I2V 14B 480p | about 14 GB | required | Best motion when animating a picture; slow, much of it runs from system RAM (32 GB+ recommended) |
+
+All three share the umt5-xxl text encoder (4.2 GB). **More settings** has the
+frame count (Wan makes 4n+1 frames, e.g. 33 or 49; length = frames ÷ fps), FPS,
+steps, CFG, flow shift and seed. Video models live in
+`image-models\diffusion_models\video__<model>\`; the list is `KITS` in
+`opstudio/videokits.py`, which names the sd-server recipe for each.
 
 ## Troubleshooting
 

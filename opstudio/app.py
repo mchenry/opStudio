@@ -13,7 +13,8 @@ from pathlib import Path
 
 import gradio as gr
 
-from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, modelinfo, paths, version
+from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, library, modelinfo, paths, version
+from . import videotab
 from . import progress as progress_mod
 
 GR_MAJOR = int(gr.__version__.split(".")[0])
@@ -281,9 +282,34 @@ def to_display(conv):
 
 
 
+# Runs in the browser when 🗑 Delete is pressed under a picture or video: asks first and
+# returns "yes:<time>" or "no:<time>". WHAT becomes "picture" or "video" (delete_js).
+DELETE_CONFIRM_JS = """
+(path) => {
+    const what = "WHAT";
+    const name = String(path || "").split(/[\\\\/]/).pop();
+    if (!name) {
+        window.alert("Nothing is selected.");
+        return "no:" + Date.now();
+    }
+    const ok = window.confirm("Delete this " + what + "?\\n\\n" + name + "\\n\\n" +
+        "It's deleted from opStudio's " + what + "s folder for good: this can't be undone.");
+    return (ok ? "yes:" : "no:") + Date.now();
+}
+"""
+
+
+def delete_js(what):
+    """_ask_then dialog JS for deleting a `what` ("picture"/"video") whose path is the
+    first input after the answer box."""
+    return DELETE_CONFIRM_JS.replace("WHAT", what)
+
+
 REWORK, EDIT = "Rework it", "Edit it as instructed"
 PROMPT_HINT = "e.g. a watercolor fox in a snowy forest at dawn"
 EDIT_HINT = "What to change, e.g. make the sky stormy · remove the cup · turn it into a sketch"
+EDIT2_HINT = ("How to combine them, e.g. put the person from picture 1 into the scene in "
+              "picture 2 · dress the man in picture 1 in the jacket from picture 2")
 
 
 def _fit_size(width, height, area=1024 * 1024, multiple=64, lo=256, hi=2048):
@@ -437,6 +463,11 @@ def build_app(engine, images=None, startup=None):
                         label="What to do with the picture",
                         info="Rework: repaint it in the prompt's direction. Edit: change "
                              "just what you ask, keep the rest.")
+                    img_src2 = gr.Image(
+                        label="Picture 2 (optional): to combine with the first one. In "
+                              "the instruction, call them picture 1 and picture 2",
+                        type="pil", sources=["upload", "clipboard"], height=180,
+                        visible=False)
                     img_strength = gr.Slider(
                         minimum=0.05, maximum=1.0, value=0.6, step=0.05, visible=False,
                         label="Strength",
@@ -470,11 +501,20 @@ def build_app(engine, images=None, startup=None):
                 with gr.Column(scale=2):
                     img_out = gr.Image(label="Picture", type="pil", interactive=False,
                                        height=620, elem_id="ops-picture")
-                    use_btn = gr.Button("✏️ Edit or rework this picture", size="sm",
-                                        visible=False)
-                    img_gallery = gr.Gallery(label="This session", columns=6, height=180)
+                    with gr.Row():
+                        use_btn = gr.Button("✏️ Edit or rework this picture", size="sm",
+                                            visible=False)
+                        img_del_btn = gr.Button("🗑 Delete this picture", size="sm",
+                                                variant="stop", visible=False)
+                    img_gallery = gr.Gallery(label="Your pictures, newest first: click one "
+                                                   "to show it above",
+                                             columns=6, height=180, allow_preview=False)
                     gr.Markdown(f"Pictures are saved in `{paths.IMAGES}`")
-            img_session = gr.State([])     # paths of pictures made this session, newest first
+            img_session = gr.State([])     # paths of saved pictures, newest first
+            img_current = gr.Textbox(visible=False)   # path of the picture shown above
+            img_del_answer = gr.Textbox(visible=False)
+
+        video_load = videotab.build(images, engine)
 
         with gr.Tab("Discover"):
             gr.Markdown(
@@ -1050,7 +1090,7 @@ def build_app(engine, images=None, startup=None):
             yield (info, btn, gr.update(choices=imagegen.installed_models(), value=path))
 
         def do_generate(path, prompt, negative, width, height, steps, cfg, seed, session,
-                        picture=None, mode=REWORK, strength=0.6):
+                        picture=None, mode=REWORK, strength=0.6, picture2=None):
             """Outputs: status, picture, gallery, session list, Generate button, the
             "edit this picture" button."""
             ready = gr.update(value="🎨 Generate", interactive=True)
@@ -1065,6 +1105,7 @@ def build_app(engine, images=None, startup=None):
                 yield gr.update(), gr.update(), gr.update(), session, ready, gr.update()
                 return
             editing = picture is not None and mode == EDIT
+            extra = [picture2] if editing and picture2 is not None else []
             if not (prompt or "").strip():
                 gr.Warning("Type what to change first." if editing else
                            "Type a prompt first: describe the picture you want.")
@@ -1077,14 +1118,16 @@ def build_app(engine, images=None, startup=None):
             first = "⏳ Starting the image engine…" if not images.running else "⏳ Starting…"
             what = ""
             if picture is not None:
-                what = (" · editing your picture" if editing else
+                what = (" · combining your 2 pictures" if extra else
+                        " · editing your picture" if editing else
                         f" · reworking your picture (strength {float(strength):.2f})")
             yield first + what + note, gr.update(), gr.update(), session, busy, gr.update()
             try:
                 for ev in images.generate(path, prompt.strip(), negative, width, height,
                                           steps, cfg, seed, picture=_png_bytes(picture),
                                           mode="edit" if editing else "rework",
-                                          strength=strength):
+                                          strength=strength,
+                                          more_pictures=[_png_bytes(p) for p in extra]):
                     if ev.get("done"):
                         session = [ev["image"]] + session
                         gr.Info("✅ Picture ready.")
@@ -1105,8 +1148,9 @@ def build_app(engine, images=None, startup=None):
                 gr.Warning("The picture couldn't be made: see the details under Generate.")
                 yield (f"❌ {text}", gr.update(), gr.update(), session, ready, gr.update())
 
-        def _mode_updates(path, has_picture, mode):
-            """Mode choice, strength, prompt and CFG for the current model and picture."""
+        def _mode_updates(path, has_picture, mode, has_second=False):
+            """Mode choice, strength, prompt, CFG and the picture-2 box for the current
+            model and pictures."""
             kit = imagegen.kit_of(path) if path else None
             can_edit = bool(kit and kit.edit)
             if mode == EDIT and not can_edit:
@@ -1119,23 +1163,25 @@ def build_app(engine, images=None, startup=None):
                               choices=[REWORK, EDIT] if can_edit else [REWORK]),
                     gr.update(visible=has_picture and mode == REWORK),
                     gr.update(label="What to change" if editing else "Prompt",
-                              placeholder=EDIT_HINT if editing else PROMPT_HINT),
-                    cfg)
+                              placeholder=(EDIT2_HINT if has_second else EDIT_HINT)
+                              if editing else PROMPT_HINT),
+                    cfg, gr.update(visible=editing))
 
-        def on_img_src(picture, path, mode):
-            """A picture was added or removed. Outputs: mode, strength, prompt, CFG, width,
-            height."""
+        def on_img_src(picture, path, mode, picture2=None):
+            """A picture was added or removed. Outputs: mode, strength, prompt, CFG,
+            picture-2 box, width, height."""
             if picture is None:
                 kit = imagegen.kit_of(path) if path else None
                 size = kit.size if kit else 1024
                 return _mode_updates(path, False, mode) + (gr.update(value=size),
                                                            gr.update(value=size))
             w, h = _fit_size(*picture.size)
-            return _mode_updates(path, True, mode) + (gr.update(value=w), gr.update(value=h))
+            return (_mode_updates(path, True, mode, picture2 is not None)
+                    + (gr.update(value=w), gr.update(value=h)))
 
-        def on_img_mode(mode, picture, path):
-            """Outputs: mode, strength, prompt, CFG."""
-            return _mode_updates(path, picture is not None, mode)
+        def on_img_mode(mode, picture, path, picture2=None):
+            """Outputs: mode, strength, prompt, CFG, picture-2 box."""
+            return _mode_updates(path, picture is not None, mode, picture2 is not None)
 
         def use_picture(picture, path):
             """✏️ under the result: start from that picture. Outputs: the picture box and
@@ -1145,6 +1191,50 @@ def build_app(engine, images=None, startup=None):
             kit = imagegen.kit_of(path) if path else None
             return picture, gr.update(value=EDIT if kit and kit.edit else REWORK)
 
+        def saved_pictures():
+            return library.saved(paths.IMAGES, library.PICTURE_EXTS)
+
+        def do_generate_tracked(*args):
+            """do_generate, plus the delete button and the shown picture's path."""
+            for out in do_generate(*args):
+                if isinstance(out[1], str):            # the finished picture's path
+                    yield out + (gr.update(visible=True), out[1])
+                else:
+                    yield out + (gr.update(), gr.update())
+
+        def on_gallery_pick(session, evt: gr.SelectData):
+            """A picture in the strip was clicked: show it above. Outputs: picture,
+            path, ✏️ button, 🗑 button."""
+            session = list(session or [])
+            if evt.index is None or not 0 <= evt.index < len(session):
+                return gr.update(), gr.update(), gr.update(), gr.update()
+            path = session[evt.index]
+            return path, path, gr.update(visible=True), gr.update(visible=True)
+
+        def do_delete_picture(answer, path, session):
+            """🗑 under the picture, after the browser asked. Outputs: picture, strip,
+            list, path, ✏️ button, 🗑 button, status."""
+            keep = (gr.update(),) * 7
+            if not str(answer or "").startswith("yes"):
+                return keep
+            try:
+                name = library.delete(path, paths.IMAGES)
+            except (ValueError, OSError) as e:
+                gr.Warning(f"Couldn't delete it: {e}")
+                return keep
+            gr.Info(f"🗑 Deleted {name}.")
+            session = saved_pictures()
+            shown = session[0] if session else None
+            return (shown, session, session, shown or "",
+                    gr.update(visible=bool(shown)), gr.update(visible=bool(shown)),
+                    f"🗑 Deleted `{name}`.")
+
+        def on_pictures_open():
+            """Each page visit: the strip shows every saved picture. Outputs: strip,
+            list."""
+            session = saved_pictures()
+            return session, session
+
         def do_img_stop():
             if images.job_id:
                 images.cancel()
@@ -1152,16 +1242,16 @@ def build_app(engine, images=None, startup=None):
             else:
                 gr.Info("Nothing is being generated.")
 
+        mode_outs = [img_mode, img_strength, img_prompt, img_cfg, img_src2]
         setup_btn.click(do_setup, setup_answer, [setup_md, img_engine_md, setup_btn],
                         js=_ask_then(SETUP_CONFIRM_JS, 0))
         img_model_dd.change(on_img_model, img_model_dd,
                             [img_info_md, parts_btn, img_w, img_h, img_steps, img_cfg]).then(
-            on_img_mode, [img_mode, img_src, img_model_dd],
-            [img_mode, img_strength, img_prompt, img_cfg])
-        img_src.change(on_img_src, [img_src, img_model_dd, img_mode],
-                       [img_mode, img_strength, img_prompt, img_cfg, img_w, img_h])
-        img_mode.change(on_img_mode, [img_mode, img_src, img_model_dd],
-                        [img_mode, img_strength, img_prompt, img_cfg])
+            on_img_mode, [img_mode, img_src, img_model_dd, img_src2], mode_outs)
+        img_src.change(on_img_src, [img_src, img_model_dd, img_mode, img_src2],
+                       mode_outs + [img_w, img_h])
+        img_mode.change(on_img_mode, [img_mode, img_src, img_model_dd, img_src2], mode_outs)
+        img_src2.change(on_img_mode, [img_mode, img_src, img_model_dd, img_src2], mode_outs)
         use_btn.click(use_picture, [img_out, img_model_dd], [img_src, img_mode])
 
         def on_page_open():
@@ -1179,6 +1269,7 @@ def build_app(engine, images=None, startup=None):
                     gr.update(value=engine.n_gpu_layers), chat_status())
 
         demo.load(on_page_open, None, [model_dd, ctx, ngl, status_md])
+        demo.load(*video_load)
 
         def on_startup_tick():
             """Every 2 s while the startup load runs; stops itself when it's done."""
@@ -1188,10 +1279,18 @@ def build_app(engine, images=None, startup=None):
         startup_timer.tick(on_startup_tick, None,
                            [model_dd, ctx, ngl, status_md, startup_timer])
         parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])
-        gr.on([gen_btn.click, img_prompt.submit], do_generate,
+        gr.on([gen_btn.click, img_prompt.submit], do_generate_tracked,
               [img_model_dd, img_prompt, img_negative, img_w, img_h, img_steps, img_cfg,
-               img_seed, img_session, img_src, img_mode, img_strength],
-              [img_status_md, img_out, img_gallery, img_session, gen_btn, use_btn])
+               img_seed, img_session, img_src, img_mode, img_strength, img_src2],
+              [img_status_md, img_out, img_gallery, img_session, gen_btn, use_btn,
+               img_del_btn, img_current])
+        img_gallery.select(on_gallery_pick, img_session,
+                           [img_out, img_current, use_btn, img_del_btn])
+        img_del_btn.click(do_delete_picture, [img_del_answer, img_current, img_session],
+                          [img_out, img_gallery, img_session, img_current, use_btn,
+                           img_del_btn, img_status_md],
+                          js=_ask_then(delete_js("picture"), 2, picks=(0,)))
+        demo.load(on_pictures_open, None, [img_gallery, img_session])
         img_stop_btn.click(do_img_stop, None, None)
 
     return demo

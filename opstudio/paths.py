@@ -10,6 +10,7 @@ MODELS = Path(os.environ.get("OPSTUDIO_MODELS", HOME / "models"))
 # stable-diffusion.cpp's server expects (diffusion_models/, text_encoders/, vae/).
 IMAGE_MODELS = Path(os.environ.get("OPSTUDIO_IMAGE_MODELS", HOME / "image-models"))
 IMAGES = HOME / "images"          # generated pictures
+VIDEOS = HOME / "videos"          # generated videos
 CHATS = HOME / "chats"
 BIN = HOME / "bin"
 LOGS = HOME / "logs"

@@ -72,7 +72,8 @@ def _serve_page(engine, settings, served=None):
                         auth=auth, auth_message="opStudio: sign in with the username and "
                                                 "password from opstudio.ini.",
                         prevent_thread_lock=True, quiet=True,
-                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)],
+                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES),
+                                       str(paths.VIDEOS)],
                         **(served.launch_args() if served else {}))
     scheme = "https" if served else "http"
     say(f"   The opStudio page: {scheme}://127.0.0.1:{settings.ui_port}  (this computer)")

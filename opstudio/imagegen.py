@@ -213,12 +213,15 @@ class ImageEngine:
         return out
 
     def generate(self, model_path, prompt, negative="", width=1024, height=1024,
-                 steps=20, cfg=1.0, seed=-1, picture=None, mode="rework", strength=0.6):
+                 steps=20, cfg=1.0, seed=-1, picture=None, mode="rework", strength=0.6,
+                 more_pictures=()):
         """Paint one image. Yields progress dicts; the last one has "image" (a file path).
 
         With `picture` (PNG bytes): mode "rework" repaints it guided by the prompt
         (image-to-image; `strength` 0..1 is how much changes), mode "edit" changes it
-        as the prompt instructs (families with kit.edit).
+        as the prompt instructs (families with kit.edit). In edit mode,
+        `more_pictures` (PNG bytes each) are sent after it, so the instruction can
+        combine them ("put the cat from picture 1 on the sofa in picture 2").
 
         {"stage", "detail", "completed", "total", "elapsed_s", "preview" (PNG bytes
         or None), "seed"} while working, then {"done": True, "image", "seed",
@@ -265,7 +268,8 @@ class ImageEngine:
         if picture:
             b64 = base64.b64encode(picture).decode("ascii")
             if editing:
-                body["ref_images"] = [b64]        # the picture to change, as instructed
+                body["ref_images"] = [b64] + [   # the picture(s) to change, as instructed
+                    base64.b64encode(p).decode("ascii") for p in more_pictures if p]
             else:
                 body["init_image"] = b64          # the picture to repaint
                 body["strength"] = max(0.0, min(1.0, float(strength)))

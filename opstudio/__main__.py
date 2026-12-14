@@ -261,7 +261,8 @@ def main():
     demo.queue().launch(server_name=args.host, server_port=args.port,
                         prevent_thread_lock=True,   # so the tab can open in dark mode
                         # lets the chat show saved images and the Image tab its pictures
-                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES)],
+                        allowed_paths=[str(paths.CHATS), str(paths.IMAGES),
+                                       str(paths.VIDEOS)],
                         **(served.launch_args() if served else {}))
     if not local_only:
         print(f"opStudio is open to the network at {scheme}://<this computer's address>:"
