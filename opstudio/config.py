@@ -27,6 +27,9 @@ class Settings:
     gpu_layers: int = -1
     vision: bool = True
     load_at_start: bool = True  # the normal app loads the model when it starts, too
+    image_model: str = ""       # headless: an image model to serve too (or instead)
+    image_file: str = ""
+    image_api_port: int = 8082  # headless: the OpenAI-compatible images API
     api_port: int = 8081
     page: str = "off"           # the opStudio page while headless: off, local or network
     ui_port: int = 7860
@@ -90,10 +93,12 @@ def load(path=CONFIG, headless=True):
         return value
 
     model = get("model", "model")
-    if not model and headless:
+    image_model = get("image", "model")
+    if not model and not image_model and headless:
         raise ConfigError(f"{path.name} doesn't say which model to load yet. Open it in a "
-                          "text editor and fill in “model =” under [model] (the file "
-                          "explains the choices).")
+                          "text editor and fill in “model =” under [model] (a chat model) "
+                          "and/or under [image] (an image model); the file explains the "
+                          "choices.")
     def yes_no(section, key, default="yes"):
         raw = get(section, key, default).lower()
         if raw not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
@@ -130,6 +135,8 @@ def load(path=CONFIG, headless=True):
         gpu_layers=number("model", "gpu_layers", -1, -1, 1000),
         vision=yes_no("model", "vision"),
         load_at_start=yes_no("model", "load_at_start"),
+        image_model=image_model, image_file=get("image", "file"),
+        image_api_port=number("image", "api_port", 8082, 1, 65535),
         api_port=number("server", "api_port", 8081, 1, 65535),
         page=page, ui_port=number("ui", "port", 7860, 1, 65535),
         username=username, password=password,

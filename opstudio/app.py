@@ -353,9 +353,10 @@ def _relay(gen, wrap):
             return stop.value
         yield wrap(msg)
 
-def build_app(engine, images=None, startup=None):
+def build_app(engine, images=None, startup=None, image_model=None):
     """startup: a startup.StartupLoad when opstudio.ini names a model to load at start
-    (its progress and outcome show in the Chat tab's status line)."""
+    (its progress and outcome show in the Chat tab's status line). image_model: the
+    image model headless mode serves, chosen on the Image tab when the page opens."""
     gpu = hardware.detect_gpu()
     images = images or imagegen.ImageEngine()
     for name in videogen.adopt():     # video files that landed among the chat models
@@ -1325,6 +1326,11 @@ def build_app(engine, images=None, startup=None):
                            img_del_btn, img_status_md],
                           js=_ask_then(delete_js("picture"), 2, picks=(0,)))
         demo.load(on_pictures_open, None, [img_gallery, img_session])
+        if image_model:
+            # headless with [image]: start the Image tab on the model the API serves
+            # (.change then fills in its sizes and steps, as when picked by hand)
+            demo.load(lambda: gr.update(choices=imagegen.installed_models(),
+                                        value=image_model), None, img_model_dd)
         img_stop_btn.click(do_img_stop, None, None)
 
     return demo

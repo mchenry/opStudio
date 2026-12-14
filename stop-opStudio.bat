@@ -5,8 +5,9 @@ rem      Task Manager doesn't show it by that name), plus everything it started.
 rem   2. Leftover engines: llama-server.exe / sd-server.exe, but only ones running
 rem      from opStudio's bin\llama.cpp or bin\sd.cpp folders.
 rem   3. Then reports anything still listening on opStudio's ports (7860 UI,
-rem      8081 chat engine, 8091 image engine). Those are only reported, never
-rem      ended: port 7860 is also Gradio's default, so it may be another app.
+rem      8081 chat engine, 8082 headless images API, 8091 image engine). Those
+rem      are only reported, never ended: port 7860 is also Gradio's default, so
+rem      it may be another app.
 setlocal
 cd /d "%~dp0"
 echo Stopping opStudio...
@@ -19,7 +20,7 @@ if exist "logs\running.json" del /q "logs\running.json" >nul 2>&1
 rem Give Windows a moment to release the ports, then check them.
 timeout /t 2 /nobreak >nul
 set "BUSY="
-for %%P in (7860 8081 8091) do (
+for %%P in (7860 8081 8082 8091) do (
   for /f "tokens=5" %%A in ('netstat -ano -p TCP ^| findstr /r /c:":%%P  *[^ ]*  *LISTENING"') do (
     set "BUSY=1"
     for /f "tokens=1 delims=," %%N in ('tasklist /fi "PID eq %%A" /fo csv /nh') do (

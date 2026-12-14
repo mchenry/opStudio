@@ -90,6 +90,9 @@ GPU), download it, then **Load** it on the **Chat** tab.
    and a `password =` (8+ characters) under `[ui]`, start it again, and open the
    `http://192.168…:7860` address it prints. See
    [Using the page from another computer](#using-the-page-from-another-computer).
+5. To run it with no window, so you can close the terminal, use
+   **`headless-background.bat`** instead; stop it with `stop-opStudio.bat`. See
+   [Running headless in the background](#running-headless-in-the-background).
 5. Stop it with Ctrl+C in its window, or `stop-opStudio.bat`.
 
 Update llama.cpp later with `setup.bat --force`.
@@ -116,7 +119,8 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/imagekits.py` | The image model families opStudio can run and the companion files each needs |
 | `opstudio/library.py` | Lists saved pictures and videos; deletes one (only inside `images\` or `videos\`) |
 | `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
-| `opstudio/headless.py` | Headless mode: finds (or downloads) the model in `opstudio.ini`, loads it, serves the API |
+| `opstudio/headless.py` | Headless mode: finds (or downloads) the models in `opstudio.ini`, loads them, serves the APIs |
+| `opstudio/imageapi.py` | Headless mode's OpenAI-compatible images API, in front of the image engine |
 | `opstudio/config.py` | Reads `opstudio.ini` (template: `opstudio.example.ini`) |
 | `opstudio/startup.py` | The normal app's model load at start, from `opstudio.ini` |
 | `opstudio/tls.py` | HTTPS for the network page: makes and renews its certificate |
@@ -160,8 +164,9 @@ Environment variables:
 
 Headless mode runs opStudio without opening a browser: it loads one chat model and
 serves the OpenAI-compatible API at `http://127.0.0.1:8081/v1`, for scripts and
-other programs on this computer. It can also serve the opStudio page, with that
-model already loaded, so you can use it from a browser on another computer
+other programs on this computer. It can serve an image model too, or instead, on an
+OpenAI-compatible images API ([below](#serving-an-image-model)). It can also serve
+the opStudio page, with those models already loaded, so you can use it from a browser on another computer
 ([below](#using-the-page-from-another-computer)). Which model, and how, comes from
 a settings file, `opstudio.ini`, in the opStudio folder.
 
@@ -213,8 +218,73 @@ Notes:
   stops.
 - `opstudio.ini` is yours: it's not in git, so pulling updates never changes it.
 - The normal opStudio uses `opstudio.ini` too ([below](#loading-a-model-at-start)).
-- Only chat models (Text and Vision) load from `opstudio.ini`; to make pictures,
-  use the page (`page = local` or `network`, below).
+- `[model]` is for chat models (Text and Vision); image models go under `[image]`
+  ([next](#serving-an-image-model)). Video models can't be served headless.
+
+### Running headless in the background
+
+`headless.bat` runs in its console window, and closing the window stops it. To
+keep it running with no window, so you can close the terminal (or start it and
+walk away), double-click **`headless-background.bat`** instead, once
+`opstudio.ini` is filled in:
+
+- It starts headless mode with `pythonw`, which has no window, and returns at
+  once: close the terminal whenever you like.
+- When the models are loaded, a pop-up says it's running and where: the chat
+  API, the images API and the page, as set in `opstudio.ini`. If it can't start
+  (no model set, a port in use, a model that won't load), a pop-up says why.
+- Everything it would have printed goes to **`logs\headless.log`**: look there for
+  download progress, the addresses, and errors.
+- **Stop it** with **`stop-opStudio.bat`**, or **⏻ Quit** on the page if `page` is
+  on. It stops llama-server and sd-server with it.
+- It keeps running until you stop it, sign out, or restart Windows; it doesn't
+  start again by itself after a restart.
+
+### Serving an image model
+
+Put an image model under `[image]` in `opstudio.ini`, with or without a chat model
+under `[model]`:
+
+```ini
+[image]
+model = unsloth/Qwen-Image-2.1-Turbo-GGUF   # or a downloaded file name, or a path
+file =                                      # optional: which file of the repo
+api_port = 8082                             # http://127.0.0.1:8082/v1
+```
+
+Any model the Image tab runs works (see [Supported families](#supported-families)). An
+image model under `[model]` works too, when `[image]` is empty: it's served as the
+image model. The first time, headless mode sets up the image engine
+(stable-diffusion.cpp) and downloads the model and its parts if they aren't here
+yet. Then:
+
+```
+✅ Serving Qwen-Image-2.1-Turbo-Q4_K_M.gguf (Qwen-Image 2.1 Turbo)
+   OpenAI-compatible images API: http://127.0.0.1:8082/v1  (this computer only)
+```
+
+- **Make a picture:** `POST /v1/images/generations` with `prompt`, and optionally
+  `size` (`"1024x768"`; rounded to what the model needs), `n` (1 to 4) and
+  `response_format` (`b64_json`, the default, or `url`, which gives a `data:` URL).
+  The answer is OpenAI's: `{"data": [{"b64_json": "…"}]}`.
+
+  ```bat
+  curl http://127.0.0.1:8082/v1/images/generations -H "Content-Type: application/json" -d "{\"prompt\":\"a red fox in the snow\",\"size\":\"1024x1024\"}"
+  ```
+- **Change a picture:** `POST /v1/images/edits` with `prompt` and `image`, as a
+  form upload (what OpenAI's libraries send; `image[]` for several) or JSON with
+  base64 pictures. Models that edit by instruction (Qwen-Image 2.1, FLUX.1 Kontext)
+  follow it, combining up to several pictures; others repaint the picture guided by
+  the prompt, changing it by `strength` (0 to 1, default 0.6).
+- **Extras** OpenAI's API doesn't have: `negative_prompt`, `steps`, `cfg_scale`,
+  `seed`. Without them, the model's own defaults apply, as on the Image tab.
+- One picture at a time: other requests wait their turn. Every picture is also saved
+  in the `images` folder, so it shows on the page's Image tab.
+- With `page = local` or `network`, the page's Image tab starts on the same model,
+  and it and the API share one image engine.
+- A chat model and an image model share the GPU. The image engine keeps weights in
+  system RAM when the GPU is full, and frees them after 10 idle minutes; still, on a
+  10 GB card pair a small chat model with it, or serve one at a time.
 
 ### Loading a model at start
 

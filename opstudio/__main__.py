@@ -16,6 +16,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import webbrowser
@@ -25,16 +26,49 @@ from . import paths, version
 RUNNING = paths.LOGS / "running.json"     # which opStudio is running: pid, port, version
 
 
+_windowless = False     # started by pythonw (no console), even after output goes to a log
+
+
 def _no_console():
-    return sys.stdout is None or sys.stderr is None
+    return _windowless or sys.stdout is None or sys.stderr is None
+
+
+def _log_name(argv=None):
+    """Headless mode logs on its own (logs/headless.log), so its addresses and errors
+    are easy to find; the normal app logs to logs/opstudio.log."""
+    return "headless.log" if "--headless" in (argv or sys.argv) else "opstudio.log"
 
 
 def _redirect_output():
     """pythonw has no stdout/stderr; libraries that print would crash without them."""
+    global _windowless
+    _windowless = True      # remembered: once redirected, stdout no longer says so
     paths.LOGS.mkdir(parents=True, exist_ok=True)
-    log = open(paths.LOGS / "opstudio.log", "a", encoding="utf-8", buffering=1)
+    log = open(paths.LOGS / _log_name(), "a", encoding="utf-8", buffering=1)
+    log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} · {' '.join(sys.argv[1:])}\n")
     sys.stdout = sys.stdout or log
     sys.stderr = sys.stderr or log
+
+
+def _headless_notify(kind, text):
+    """Headless mode with no window (headless-background.bat): say how it went in a
+    pop-up, since there's no console to read. "ready" doesn't wait for OK."""
+    log = paths.LOGS / "headless.log"
+    if kind == "error":
+        _message_box(f"opStudio headless couldn't run:\n\n{text}\n\nDetails: {log}")
+    elif kind == "created":
+        _info_box(text)
+    elif kind == "ready":
+        threading.Thread(target=_info_box, daemon=True, args=(
+            "opStudio headless is running in the background.\n\n" + text
+            + f"\n\nTo stop it: double-click stop-opStudio.bat.\nLog: {log}",),
+            name="ready-box").start()
+
+
+def _info_box(text):
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "opStudio", 0x40)   # MB_ICONINFORMATION
 
 
 def _message_box(text):
@@ -233,7 +267,8 @@ def main():
     paths.ensure()
     if args.headless:
         from .headless import run
-        sys.exit(run(args.config, args.backend, args.api_port))
+        sys.exit(run(args.config, args.backend, args.api_port,
+                     notify=_headless_notify if _no_console() else None))
     local_only = args.host in ("127.0.0.1", "localhost", "::1")
     served = None
     if args.https == "yes" or (args.https == "auto" and not local_only):
@@ -288,5 +323,5 @@ if __name__ == "__main__":
         if windowless:
             _message_box("opStudio couldn't start:\n\n"
                          f"{traceback.format_exc(limit=3)}\n"
-                         f"Full details: {paths.LOGS / 'opstudio.log'}")
+                         f"Full details: {paths.LOGS / _log_name()}")
         sys.exit(1)

@@ -53,6 +53,10 @@ class StartupLoad:
             self.engine.load(str(model), s.context, s.gpu_layers, projector)
             self.loaded_path = str(model)
             self.note = None
+        except headless.IsImageModel:
+            self.note = None        # an image model: nothing to load in the chat engine
+            print("opstudio.ini: [model] names an image model; pick it on the Image tab.",
+                  flush=True)
         except Exception as e:
             self.note = (f"⚠️ Couldn't load the model from `opstudio.ini`: {e}\n\n"
                          "Load one with the controls above, or fix `opstudio.ini` and "
