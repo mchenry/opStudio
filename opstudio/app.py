@@ -1127,6 +1127,22 @@ def build_app(engine, images=None):
         img_mode.change(on_img_mode, [img_mode, img_src, img_model_dd],
                         [img_mode, img_strength, img_prompt, img_cfg])
         use_btn.click(use_picture, [img_out, img_model_dd], [img_src, img_mode])
+
+        def on_page_open():
+            """Each time a browser opens the page: show the model that's loaded now
+            (e.g. one headless mode loaded from opstudio.ini, or one loaded from
+            another browser). Outputs: model list, context, GPU layers, status."""
+            choices = catalog.local_models()
+            if not engine.loaded:
+                return gr.update(choices=choices), gr.update(), gr.update(), engine.status()
+            path = str(Path(engine.model_path).resolve())
+            if path not in [c[1] for c in choices]:
+                choices = [(Path(path).name, path)] + choices
+            return (gr.update(choices=choices, value=path),
+                    gr.update(value=min(max(int(engine.n_ctx), 1024), 65536)),
+                    gr.update(value=engine.n_gpu_layers), engine.status())
+
+        demo.load(on_page_open, None, [model_dd, ctx, ngl, status_md])
         parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])
         gr.on([gen_btn.click, img_prompt.submit], do_generate,
               [img_model_dd, img_prompt, img_negative, img_w, img_h, img_steps, img_cfg,

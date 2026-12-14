@@ -21,6 +21,9 @@ an RTX 3080 in mind), and it also runs on macOS/Linux.
   `chats/images/`) and can be reopened.
 - **Local API:** while a model is loaded, an OpenAI-compatible endpoint runs at
   `http://127.0.0.1:8081/v1`, so other scripts and tools can use the same model.
+- **Headless mode:** no browser window: `headless.bat` loads the model named in
+  `opstudio.ini` and serves that local API, and optionally the opStudio page for
+  browsers on other computers, behind a login (see [Headless mode](#headless-mode)).
 
 ## Setup (Windows)
 
@@ -95,6 +98,8 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/imagegen.py` | Starts `sd-server`, sends image jobs, streams progress and previews; image model library |
 | `opstudio/imagekits.py` | The image model families opStudio can run and the companion files each needs |
 | `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
+| `opstudio/headless.py` | Headless mode: finds (or downloads) the model in `opstudio.ini`, loads it, serves the API |
+| `opstudio/config.py` | Reads `opstudio.ini` (template: `opstudio.example.ini`) |
 | `opstudio/version.py` | The running version (git commit and a code fingerprint) for the header and the launcher |
 | `opstudio/winjob.py` | Windows: ties the engines to opStudio so they stop when it does |
 
@@ -117,6 +122,8 @@ start.bat --image-port 8092    image engine port (default 8091)
 start.bat --host 0.0.0.0       expose the UI on your network (no login — be careful)
 start.bat --backend python     use llama-cpp-python in-process
 start.bat --no-browser
+start.bat --headless           no browser page: serve the API only (see Headless mode)
+start.bat --headless --config other.ini   use another settings file
 ```
 
 opStudio opens in dark mode. For light mode, add `?__theme=light` to the address
@@ -127,6 +134,111 @@ Environment variables:
 - `OPSTUDIO_IMAGE_MODELS`: the same for image models.
 - `HF_TOKEN`: Hugging Face token for gated models (Llama, Gemma); accept the
   model's license on huggingface.co first.
+
+## Headless mode
+
+Headless mode runs opStudio without opening a browser: it loads one chat model and
+serves the OpenAI-compatible API at `http://127.0.0.1:8081/v1`, for scripts and
+other programs on this computer. It can also serve the opStudio page, with that
+model already loaded, so you can use it from a browser on another computer
+([below](#using-the-page-from-another-computer)). Which model, and how, comes from
+a settings file, `opstudio.ini`, in the opStudio folder.
+
+1. **Double-click `headless.bat`** (or run `start.bat --headless`). The first time,
+   it creates `opstudio.ini` from the commented template (`opstudio.example.ini`)
+   and stops.
+2. **Open `opstudio.ini` in Notepad** and fill in `model =`. It can be:
+   - the file name of a model you've downloaded on Discover:
+     `model = Qwen3-8B-Q4_K_M.gguf`
+   - the full path to a `.gguf` file: `model = D:\models\my-model.gguf`
+   - a Hugging Face repo: `model = unsloth/Qwen3-8B-GGUF`. If it isn't downloaded
+     yet, headless mode downloads it first, picking the best file for your GPU as
+     Discover does. To choose the file yourself, add
+     `file = Qwen3-8B-Q4_K_M.gguf`.
+
+   The other settings are optional:
+
+   ```ini
+   [model]
+   model = unsloth/Qwen3-8B-GGUF
+   context = 8192        # tokens the model can see; more needs more GPU memory
+   gpu_layers = -1       # -1 = all on the GPU; lower it if the model doesn't fit
+   vision = yes          # also load the vision projector, if the model has one
+
+   [server]
+   api_port = 8081       # http://127.0.0.1:8081/v1
+   ```
+3. **Save it and double-click `headless.bat` again.** A console window shows the
+   model loading, then:
+
+   ```
+   ✅ Serving Qwen3-8B-Q4_K_M.gguf
+      OpenAI-compatible API: http://127.0.0.1:8081/v1  (this computer only; any model name works)
+   ```
+4. **Use the API** from any OpenAI-compatible tool or library (any model name and
+   API key are accepted), or try it from a Command Prompt:
+
+   ```bat
+   curl http://127.0.0.1:8081/v1/chat/completions -H "Content-Type: application/json" -d "{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}"
+   ```
+5. **Stop it** with Ctrl+C in its window, or by closing the window, or with
+   `stop-opStudio.bat`.
+
+Notes:
+- The API only listens on this computer (127.0.0.1); nothing is reachable from the
+  network.
+- Headless mode and the normal opStudio use the same API port, so run one at a time
+  (or give headless mode another `api_port`). If the port is busy, it says so and
+  stops.
+- `opstudio.ini` is yours: it's not in git, so pulling updates never changes it.
+- Only chat models (Text and Vision) load from `opstudio.ini`; to make pictures,
+  use the page (`page = local` or `network`, below).
+
+### Using the page from another computer
+
+To use opStudio from a laptop or another PC on the same network, while the model
+runs on this one:
+
+1. **Set a login.** In `opstudio.ini`, under `[ui]`:
+
+   ```ini
+   [ui]
+   page = network        # off = no page · local = this computer only · network = other computers too
+   port = 7860
+   username = opstudio
+   password = pick-a-password-of-8-or-more
+   ```
+
+   `page = network` needs a password of at least 8 characters, or headless mode
+   won't start. The password is stored in `opstudio.ini` as plain text, so use one
+   you don't use anywhere else.
+2. **Start `headless.bat`.** Besides the API address, it prints the page's
+   addresses, e.g.:
+
+   ```
+      The opStudio page: http://127.0.0.1:7860  (this computer)
+                         http://192.168.1.23:7860  (other computers on this network)
+      Sign in as “opstudio” with the password from opstudio.ini.
+   ```
+
+   The first time, Windows may ask whether to let Python through the firewall:
+   allow it on **private** networks.
+3. **On the other computer, open that address** (the `192.168…` one) in a browser
+   and sign in. The model from `opstudio.ini` is already loaded on the Chat tab;
+   everything else works as usual (Discover, Image, loading another model).
+4. **Stop it** with Ctrl+C in the headless window, **⏻ Quit** on the page, or
+   `stop-opStudio.bat`.
+
+Safety:
+- Anyone who signs in can do everything opStudio can: chat, download and load
+  models, make pictures, read saved chats, and stop it. Share the login only with
+  people you'd let use this computer that way.
+- Use it on a network you trust (home or office). The page uses plain `http`, so on
+  a shared network others could see the traffic. Don't forward the port on your
+  router to reach it from the internet; use a VPN for that.
+- The API (`:8081`) stays on this computer only, even with `page = network`.
+- `page = local` serves the page on this computer only (no login needed, though you
+  can set one).
 
 ## Fitting models on a 10 GB card
 
@@ -259,28 +371,65 @@ Open **More settings** to change:
 
 ### Editing and reworking a picture
 
-Upload a picture in **Start from a picture** (drag a file in, or paste one), or
-press **✏️ Edit or rework this picture** under one you just made. Then choose what
-to do with it:
+There are two ways to change a picture:
 
 - **Edit it as instructed:** say what to change and the rest stays as it was, e.g.
   *make the sky stormy*, *remove the cup on the table*, *change the sign to say
-  OPEN*, *turn it into a pencil sketch*. The prompt box becomes **What to change**.
-  Works with Qwen-Image 2.1 (Turbo too) and FLUX.1 Kontext.
-- **Rework it:** repaint the picture in the prompt's direction, e.g. *as a
-  watercolor*, *at night*. **Strength** sets how much changes: around 0.3 stays
-  close to the picture, 0.6 (the default) changes style and details, 0.9 keeps
-  little more than the layout. Works with every family.
+  OPEN*, *turn it into a pencil sketch*. Works with Qwen-Image 2.1 (Turbo too) and
+  FLUX.1 Kontext.
+- **Rework it:** repaint the whole picture in the prompt's direction, e.g. *as a
+  watercolor*, *at night*. Works with every family.
 
-Width and height are set from the picture's shape (about 1 megapixel), and the
-result goes to the gallery and `images\` like any other picture. To keep editing,
-press ✏️ under the new picture. Remove the picture (✕ on the box) to go back to
-painting from a prompt.
+#### Edit your first picture (step by step)
 
-Qwen-Image 2.1 needs one extra part to look at the picture it edits: the
-**Qwen3-VL vision projector** (1.2 GB). New downloads include it; if you
-downloaded a Qwen-Image model earlier, the Image tab lists it under "To edit by
-instruction it also needs", and **⬇ Download missing parts** fetches it.
+The example uses Qwen-Image 2.1 Turbo, set up as in
+[Your first picture](#your-first-picture-step-by-step).
+
+1. **Get the editing part (once).**
+   - On the **Image** tab, pick the model in **Image model**.
+   - The line below it should say **✏️ Can also edit a picture by instruction.**
+   - Qwen-Image 2.1 needs one extra part to look at the picture it edits: the
+     **Qwen3-VL vision projector** (1.2 GB). Models downloaded since editing was
+     added include it. If yours was downloaded earlier, the line lists it under
+     **To edit by instruction it also needs**: press **⬇ Download missing parts**
+     and wait for the bar to finish.
+2. **Add the picture.** Any of these work:
+   - drag a picture file onto **Start from a picture**, or click the box to choose
+     one;
+   - copy a picture and paste it into the box;
+   - press **✏️ Edit or rework this picture** under one you just made.
+
+   **Width** and **Height** (under *More settings*) change to the picture's shape,
+   about 1 megapixel.
+3. **Choose Edit it as instructed.** The **Strength** slider hides, and the prompt
+   box becomes **What to change**.
+4. **Say what to change.** One change at a time works best, said plainly, e.g.
+   *make the sky stormy* or *replace the dog with a cat*. To change text in the
+   picture, quote it: *change the sign to say "OPEN"*.
+5. **Press 🎨 Generate.** The status shows "editing your picture" and the live
+   preview. The first edit takes longer, because the engine also loads the vision
+   projector.
+6. **Keep going or start over.**
+   - The result goes to the gallery and `images\` like any other picture.
+   - To change it further, press **✏️** under it: it moves into **Start from a
+     picture** with Edit still chosen.
+   - Didn't come out right? Press **🎨 Generate** again for a different try (with
+     **Seed** at −1), or reword the instruction.
+   - Remove the picture (**✕** on the box) to go back to painting from a prompt.
+
+#### Rework a picture
+
+Follow steps 2–6, but choose **Rework it** in step 3 and describe the picture you
+want in **Prompt**. **Strength** sets how much changes:
+
+| Strength | What you get |
+|---|---|
+| about 0.3 | close to the picture: lighter changes of color and style |
+| 0.6 (default) | new style and details, same composition |
+| about 0.9 | little more than the layout is kept |
+
+Rework works with every family, so it's also the way to change a picture with
+Z-Image Turbo or FLUX.1 schnell/dev, which can't edit by instruction.
 
 ### Supported families
 

@@ -194,15 +194,25 @@ def main():
     ap.add_argument("--host", default="127.0.0.1",
                     help="UI address (default local only; 0.0.0.0 exposes it on your network)")
     ap.add_argument("--port", type=int, default=7860, help="UI port")
-    ap.add_argument("--api-port", type=int, default=8081,
-                    help="port for llama-server's OpenAI-compatible API")
+    ap.add_argument("--api-port", type=int, default=None,
+                    help="port for llama-server's OpenAI-compatible API (default 8081; "
+                         "headless mode: api_port in opstudio.ini)")
     ap.add_argument("--backend", choices=["auto", "server", "python"], default="auto")
     ap.add_argument("--image-port", type=int, default=8091,
                     help="port for the image engine (stable-diffusion.cpp's sd-server)")
     ap.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    ap.add_argument("--headless", action="store_true",
+                    help="no browser page: load the model named in opstudio.ini and serve "
+                         "the local API until stopped")
+    ap.add_argument("--config", default=None,
+                    help="settings file for headless mode (default: opstudio.ini in the "
+                         "opStudio folder)")
     args = ap.parse_args()
 
     paths.ensure()
+    if args.headless:
+        from .headless import run
+        sys.exit(run(args.config, args.backend, args.api_port))
     url = f"http://127.0.0.1:{args.port}/?__theme=dark"     # dark mode by default
     if _already_running(args.host, args.port):
         if not _handle_running(args.host, args.port, url, not args.no_browser):
@@ -212,7 +222,7 @@ def main():
     from .engine import Engine
     from .imagegen import ImageEngine
 
-    engine = Engine(args.backend, args.api_port)
+    engine = Engine(args.backend, args.api_port or 8081)
     images = ImageEngine(args.image_port)
     atexit.register(engine.unload)   # never leave llama-server holding VRAM
     atexit.register(images.stop)     # ...or sd-server
