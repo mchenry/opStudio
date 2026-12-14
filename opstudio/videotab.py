@@ -44,7 +44,7 @@ def build(images, engine):
     chat engine (only to warn when a chat model holds GPU memory)."""
     from .app import _ask_then, delete_js     # app imports this module
     first = videokits.KITS[0]
-    with gr.Tab("Video"):
+    with gr.Tab("Video") as vid_tab:
         gr.Markdown("Make a short video clip from a prompt, or animate a picture. "
                     "Video takes minutes, not seconds: a 2–3 second clip at 832×480 is "
                     "typical on a 10 GB GPU. It uses the image engine: set that up on the "
@@ -278,10 +278,18 @@ def build(images, engine):
                       js=_ask_then(delete_js("video"), 1, picks=(0,)))
 
     def on_page_open(key, picture):
-        """Fresh download states each time the page opens. Outputs: model list, then
-        what on_model sets."""
+        """Fresh download states each time the page or the Video tab opens; first moves
+        any video files the Discover tab saved among the chat models. Outputs: model
+        list, then what on_model sets, then the saved videos."""
+        moved = videogen.adopt()
+        if moved:
+            gr.Info(f"Found {len(moved)} video model file(s) among the chat models and "
+                    f"moved them to the video models folder: {', '.join(moved)}")
         return ((gr.update(choices=videogen.choices()),) + on_model(key, picture)
                 + (gr.update(choices=saved_choices()),))
 
+    open_outputs = [vid_model] + model_outputs + [vid_saved]
+    vid_tab.select(on_page_open, [vid_model, vid_src], open_outputs)
+
     # For the caller's demo.load(fn, inputs, outputs).
-    return on_page_open, [vid_model, vid_src], [vid_model] + model_outputs + [vid_saved]
+    return on_page_open, [vid_model, vid_src], open_outputs

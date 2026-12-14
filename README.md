@@ -581,6 +581,14 @@ it's deleted from `videos\` for good, not moved to the Recycle Bin.
 | Wan 2.1 T2V 1.3B | about 7 GB | — | Smallest and fastest; text to video only |
 | Wan 2.1 I2V 14B 480p | about 14 GB | required | Best motion when animating a picture; slow, much of it runs from system RAM (32 GB+ recommended) |
 
+**Downloading from the Discover tab works too.** Search e.g. `Wan2.2-TI2V-5B`: the
+three models above show as **Video generation** with 🎬, from any uploader and in
+any quantization. Download one there and it goes where the Video tab looks, with
+the parts it needs; other Wan models show as video models opStudio can't run yet.
+Earlier versions of opStudio saved Wan files from Discover among the chat models
+(`models\`), where the Video tab couldn't see them. opStudio now moves them to
+`image-models\` when it starts or when you open the Video tab, and says so.
+
 All three share the umt5-xxl text encoder (4.2 GB). **More settings** has the
 frame count (Wan makes 4n+1 frames, e.g. 33 or 49; length = frames ÷ fps), FPS,
 steps, CFG, flow shift and seed. Video models live in

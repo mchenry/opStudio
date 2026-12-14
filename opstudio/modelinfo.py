@@ -74,6 +74,7 @@ TYPES = {
     "vision": ("Vision (reads images)", True),
     "image-gen": ("Image generation", False),
     "image-edit": ("Image editing", False),
+    "video-gen": ("Video generation", False),
     "embedding": ("Embeddings", False),
     "speech-in": ("Speech to text", False),
     "speech-out": ("Text to speech", False),
@@ -84,6 +85,7 @@ PIPELINE_TYPES = {
     "image-text-to-text": "vision", "visual-question-answering": "vision",
     "image-to-text": "vision", "video-text-to-text": "vision",
     "text-to-image": "image-gen", "image-to-image": "image-edit",
+    "text-to-video": "video-gen", "image-to-video": "video-gen",
     "feature-extraction": "embedding", "sentence-similarity": "embedding",
     "automatic-speech-recognition": "speech-in", "text-to-speech": "speech-out",
 }
@@ -135,6 +137,8 @@ def model_type(repo_id, pipeline_tag=None, has_projector=False):
     if t:
         return t
     name = repo_id.lower()
+    if any(k in name for k in ("wan2.", "wan-2.", "wan_2.", "-t2v-", "-i2v-", "-ti2v-")):
+        return "video-gen"
     if "kontext" in name or "image-edit" in name or "-edit-" in name:
         return "image-edit"
     if any(k in name for k in ("flux", "sdxl", "stable-diffusion", "qwen-image", "qwen_image",
@@ -289,6 +293,11 @@ def card_html(meta, title=None):
         kit = kit_for(meta.get("repo"), meta.get("base"))
         if kit:
             runnable, kind_label = True, f"{kind_label} · {kit.name} · Image tab"
+    if meta["type"] == "video-gen":
+        from .videokits import for_repo
+        vkit = for_repo(meta.get("repo")) or for_repo(meta.get("base"))
+        if vkit:
+            runnable, kind_label = True, f"{kind_label} · {vkit.name} · Video tab"
     kind_chip = _chip(kind_label, "99,102,241")
     if not runnable:
         kind_chip += " " + _chip("opStudio can't run this type yet", "148,163,184")

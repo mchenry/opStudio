@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import random
+import shutil
 import time
 from pathlib import Path
 
@@ -26,10 +27,45 @@ EXT_FOR_MIME = {"video/webm": ".webm", "video/mp4": ".mp4", "image/webp": ".webp
 FORMATS = ("webm", "mp4", None)
 
 
+MODEL_EXTS = (".gguf", ".safetensors")
+
+
 # ---------- the local library ----------
 
+def model_dir(kit):
+    return paths.IMAGE_MODELS / imagegen.DIFFUSION / f"video__{kit.key}"
+
+
+def _same_model(path, name):
+    p = Path(path)
+    return (p.is_file() and p.suffix.lower() in MODEL_EXTS
+            and videokits.stem(p.name) == videokits.stem(name))
+
+
 def model_path(kit):
-    return (paths.IMAGE_MODELS / imagegen.DIFFUSION / f"video__{kit.key}" / kit.local_name)
+    """The kit's model file: the newest one here in any quantization (the Discover
+    tab may have fetched a different one than the Video tab's default), else where
+    the default one goes."""
+    folder = model_dir(kit)
+    found = [p for p in folder.iterdir() if _same_model(p, kit.local_name)] \
+        if folder.is_dir() else []
+    if found:
+        return max(found, key=lambda p: p.stat().st_mtime)
+    return folder / kit.local_name
+
+
+def part_file(part):
+    """A companion's file: the expected one, else the same file in another
+    quantization (e.g. umt5-xxl-encoder-Q8_0.gguf), else the expected path."""
+    exact = imagegen.part_path(part)
+    if exact.exists():
+        return exact
+    folder = paths.IMAGE_MODELS / part.category
+    if folder.is_dir():
+        for p in sorted(folder.iterdir()):
+            if _same_model(p, part.file) and p.suffix.lower() == Path(part.file).suffix.lower():
+                return p
+    return exact
 
 
 def is_downloaded(kit):
@@ -37,7 +73,7 @@ def is_downloaded(kit):
 
 
 def missing_parts(kit):
-    return [p for p in kit.parts if not imagegen.part_path(p).exists()]
+    return [p for p in kit.parts if not part_file(p).exists()]
 
 
 def missing_gb(kit):
@@ -58,19 +94,63 @@ def choices():
     return out
 
 
-def download(kit, progress=None):
-    """Download the kit's model and any parts not already here."""
+def _write_meta(kit, repo=None):
+    folder = model_dir(kit)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / imagegen.META_FILE).write_text(
+        json.dumps(dict(META, repo=repo or kit.repo, kit=kit.key), indent=2),
+        encoding="utf-8")
+
+
+def download(kit, progress=None, repo=None, files=None):
+    """Download the kit's model and any parts not already here. `repo` and `files`:
+    a particular file chosen on the Discover tab (any uploader, any quantization),
+    instead of the kit's default. Returns the model's path."""
     from huggingface_hub import hf_hub_download     # imported here: optional for tests
-    if not is_downloaded(kit):
-        dest = model_path(kit)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        (dest.parent / imagegen.META_FILE).write_text(
-            json.dumps(dict(META, repo=kit.repo, kit=kit.key), indent=2), encoding="utf-8")
-        got = Path(progress_mod.fetch(hf_hub_download, kit.repo, kit.file,
-                                      dest.parent / ".staging", progress))
-        os.replace(got, dest)        # repo subfolders (split_files/...) flattened
+    if files or not is_downloaded(kit):
+        repo, files = (repo or kit.repo), list(files or [kit.file])
+        _write_meta(kit, repo)
+        for f in files:
+            got = Path(progress_mod.fetch(hf_hub_download, repo, f,
+                                          model_dir(kit) / ".staging", progress))
+            os.replace(got, model_dir(kit) / Path(f).name)   # repo subfolders flattened
     for part in missing_parts(kit):
         imagegen.download_part(part, progress)
+    return str(model_path(kit))
+
+
+def adopt():
+    """Move video models and their parts that ended up among the chat models
+    (models/, e.g. downloaded on the Discover tab before it knew video models) to
+    where the Video tab and the engine use them. Returns the file names moved."""
+    moved = []
+    if not paths.MODELS.is_dir():
+        return moved
+    parts = {p.file: p for k in videokits.KITS for p in k.parts}.values()
+    for f in sorted(paths.MODELS.rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in MODEL_EXTS or ".cache" in f.parts:
+            continue
+        kit = videokits.for_file(f.name)
+        if kit:
+            dest = model_dir(kit) / f.name
+        else:
+            part = next((p for p in parts if _same_model(f, p.file)
+                         and f.suffix.lower() == Path(p.file).suffix.lower()), None)
+            if part is None:
+                continue
+            dest = paths.IMAGE_MODELS / part.category / f.name
+        if dest.exists():
+            continue
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(dest))       # a rename when on the same drive
+        except OSError:
+            continue                             # e.g. in use: try again next time
+        if kit:
+            rel = f.relative_to(paths.MODELS).parts
+            _write_meta(kit, rel[0].replace("__", "/") if len(rel) > 1 else None)
+        moved.append(f.name)
+    return moved
 
 
 def download_bytes(kit):
@@ -123,7 +203,7 @@ def generate(images, kit, prompt, negative="", width=832, height=480, frames=33,
         return fid
     models = {"diffusion_model": file_id(model_path(kit))}
     for part in kit.parts:
-        models[part.slot] = file_id(imagegen.part_path(part))
+        models[part.slot] = file_id(part_file(part))
     seed = int(seed)
     if seed < 0:
         seed = random.randint(0, 2 ** 31 - 1)

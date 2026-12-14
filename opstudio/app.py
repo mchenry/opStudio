@@ -14,7 +14,7 @@ from pathlib import Path
 import gradio as gr
 
 from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, library, modelinfo, paths, version
-from . import videotab
+from . import videogen, videokits, videotab
 from . import progress as progress_mod
 
 GR_MAJOR = int(gr.__version__.split(".")[0])
@@ -191,8 +191,8 @@ DOWNLOAD_CONFIRM_JS = """
     const lines = [file + " (" + quant + ", " + size + ")" +
                    (projector ? ", including its vision projector (for images)." : ".")];
     if (required) {
-        lines.push("It also downloads " + required.slice(5) + ": an image model needs them " +
-                   "to read the prompt and draw the picture. They're shared with other " +
+        lines.push("It also downloads " + required.slice(5) + ": the model needs them " +
+                   "to read the prompt and draw the result. They're shared with other " +
                    "models of the same family, so they download only once.");
     }
     if (fit.includes("🔴")) {
@@ -358,6 +358,8 @@ def build_app(engine, images=None, startup=None):
     (its progress and outcome show in the Chat tab's status line)."""
     gpu = hardware.detect_gpu()
     images = images or imagegen.ImageEngine()
+    for name in videogen.adopt():     # video files that landed among the chat models
+        print(f"Moved video model file {name} to {paths.IMAGE_MODELS}")
 
     def chat_status():
         """The Chat tab's status: the engine's, plus what the startup load did."""
@@ -709,9 +711,18 @@ def build_app(engine, images=None, startup=None):
                 return None
             return imagekits.kit_for(meta.get("repo"), meta.get("base"))
 
+        def _is_video(meta):
+            return (meta or {}).get("type") == "video-gen"
+
+        def _vkit(meta):
+            """The video kit for a video model the Video tab can run, else None."""
+            if not _is_video(meta):
+                return None
+            return videokits.for_repo(meta.get("repo")) or videokits.for_repo(meta.get("base"))
+
         def _ctx_for(meta, n_ctx):
-            """Image models have no chat context: their fit is the weights alone."""
-            return 0 if _is_image(meta) else int(n_ctx)
+            """Image and video models have no chat context: their fit is the weights."""
+            return 0 if _is_image(meta) or _is_video(meta) else int(n_ctx)
 
         def _pick(details, n_ctx):
             """(best variant or None, projector (name, size) or None) for one repo."""
@@ -719,6 +730,10 @@ def build_app(engine, images=None, startup=None):
             if _is_image(meta):
                 if _kit(meta) is None:
                     return None, None            # an image model opStudio can't run
+                return catalog.best_variant(vs, 0, 0, gpu), None
+            if _is_video(meta):
+                if _vkit(meta) is None:
+                    return None, None            # a video model opStudio can't run
                 return catalog.best_variant(vs, 0, 0, gpu), None
             proj = projectors[0] if projectors else None
             return (catalog.best_variant(vs, proj[1] if proj else 0, int(n_ctx), gpu), proj)
@@ -735,7 +750,8 @@ def build_app(engine, images=None, startup=None):
             best_i, best_rank = None, None
             for i, h in enumerate(hits):
                 d = details.get(h["id"])
-                if not isinstance(d, tuple) or d[2]["level"] == "caution" or _is_image(d[2]):
+                if (not isinstance(d, tuple) or d[2]["level"] == "caution" or _is_image(d[2])
+                        or _is_video(d[2])):
                     continue
                 v, proj = _pick(d, n_ctx)
                 if v is None:
@@ -761,17 +777,19 @@ def build_app(engine, images=None, startup=None):
                     best, size, fit = "❔ unreadable", "", ""
                 else:
                     v, proj = _pick(d, n_ctx)
-                    kit = _kit(m)
+                    kit, vkit = _kit(m), _vkit(m)
                     if v is None:
-                        best = "can't run yet" if _is_image(m) else "none"
+                        best = "can't run yet" if _is_image(m) or _is_video(m) else "none"
                         size, fit = "", ""
                     else:
                         need = hardware.estimate_need_gb(v.size + (proj[1] if proj else 0),
                                                          _ctx_for(m, n_ctx))
                         best = (("★ " if i == star else "") + v.quant
-                                + (" + 🖼" if proj else "") + (" 🎨" if kit else ""))
+                                + (" + 🖼" if proj else "") + (" 🎨" if kit else "")
+                                + (" 🎬" if vkit else ""))
                         size, fit = _size_text(v, proj), hardware.fit_short(need, gpu)
-                        extra = imagegen.missing_gb(kit) if kit else 0
+                        extra = (imagegen.missing_gb(kit) if kit else
+                                 sum(p.gb for p in videogen.missing_parts(vkit)) if vkit else 0)
                         if extra:
                             size += f" + {extra:.1f} GB parts"
                 rows.append([emoji, h["id"], modelinfo.type_label(m["type"]).split(" (")[0],
@@ -788,16 +806,17 @@ def build_app(engine, images=None, startup=None):
                 return "", gr.update(value="Download", interactive=False)
             proj = rstate.get("projector") if with_projector else None
             kit = imagekits.by_recipe(rstate.get("kit")) if rstate.get("kit") else None
+            vkit = videokits.by_key(rstate.get("video")) if rstate.get("video") else None
             files = rstate["files"][key]
             total = rstate["sizes"][key] + (proj[1] if proj else 0)
-            ctx_used = 0 if kit else int(n_ctx)
+            ctx_used = 0 if kit or vkit else int(n_ctx)
             emoji, label = hardware.fit_badge(hardware.estimate_need_gb(total, ctx_used), gpu)
             size_txt = f"{total / hardware.GIB:.1f} GB" + (
                 f" in {len(files)} parts" if len(files) > 1 else "")
             quant = rstate["quants"][key]
             extra, button_size = (" · includes the vision projector" if proj else ""), size_txt
-            if kit:
-                missing = imagegen.missing_parts(kit)
+            if kit or vkit:
+                missing = imagegen.missing_parts(kit) if kit else videogen.missing_parts(vkit)
                 if missing:
                     gb = sum(p.gb for p in missing)
                     extra = (f" · plus {gb:.1f} GB of required parts "
@@ -823,7 +842,8 @@ def build_app(engine, images=None, startup=None):
                      "your GPU; 🟡/🔴 means even the usual Q4_K_M doesn't. ★ marks the best "
                      "pick overall: the biggest model here that fits fully. 🖼 = includes the vision "
                      "projector, 🎨 = an image model for the Image tab (its text encoder and VAE "
-                     "download with it), ⬇ = downloads, ♥ = likes.")
+                     "download with it), 🎬 = a video model for the Video tab (likewise), "
+                     "⬇ = downloads, ♥ = likes.")
             return note, gr.update(value=_repo_table(shown, n_ctx, selected), visible=True), shown
 
         def on_trusted_toggle(hits, only_trusted, n_ctx, rstate):
@@ -878,14 +898,18 @@ def build_app(engine, images=None, startup=None):
                 return (table, card + "<p>opStudio can't run this image model yet. On the "
                         f"Image tab it can run: {imagekits.supported_names()}.</p>") \
                     + _cleared()[1:]
+            if _is_video(meta) and _vkit(meta) is None:
+                return (table, card + "<p>opStudio can't run this video model yet. On the "
+                        f"Video tab it can run: {videokits.names()}.</p>") + _cleared()[1:]
             best, proj = _pick((vs, projectors, meta), n_ctx)
-            kit = _kit(meta)
+            kit, vkit = _kit(meta), _vkit(meta)
             rstate = {"repo": repo, "meta": meta, "order": [v.key for v in vs],
                       "files": {v.key: v.files for v in vs},
                       "sizes": {v.key: v.size for v in vs},
                       "quants": {v.key: v.quant for v in vs},
                       "projector": list(proj) if proj else None, "best": best.key,
-                      "kit": kit.recipe if kit else None}
+                      "kit": kit.recipe if kit else None,
+                      "video": vkit.key if vkit else None}
             if proj:
                 proj_upd = gr.update(visible=True, value=True,
                                      label=f"🖼 Also download the vision projector ({proj[0]}, "
@@ -930,9 +954,11 @@ def build_app(engine, images=None, startup=None):
                 raise gr.Error("Click a model in the table first.")
             repo = rstate["repo"]
             kit = imagekits.by_recipe(rstate.get("kit")) if rstate.get("kit") else None
+            vkit = videokits.by_key(rstate.get("video")) if rstate.get("video") else None
             projector = rstate["projector"][0] if with_projector and rstate.get("projector") else None
             ready = _selection(rstate, n_ctx, with_projector)[1]
-            parts = imagegen.missing_parts(kit) if kit else []
+            parts = (imagegen.missing_parts(kit) if kit else
+                     videogen.missing_parts(vkit) if vkit else [])
             also = (" and the parts it needs (" + ", ".join(p.label for p in parts) + ")"
                     if parts else "")
             files = rstate["files"][key]
@@ -943,7 +969,9 @@ def build_app(engine, images=None, startup=None):
                    "other tabs meanwhile.",
                    gr.update(), gr.update(value="⏳ Downloading…", interactive=False),
                    gr.update())
-            if kit:
+            if vkit:
+                work = lambda: videogen.download(vkit, prog, repo, files)
+            elif kit:
                 work = lambda: imagegen.download_model(repo, files, kit, rstate.get("meta"),
                                                        progress=prog)
             else:
@@ -964,6 +992,12 @@ def build_app(engine, images=None, startup=None):
                             "then set an `HF_TOKEN` environment variable and restart opStudio.")
                 gr.Warning(f"Download of {key} failed: see the details under the button.")
                 yield f"❌ Download failed: {e}{hint}", gr.update(), ready, gr.update()
+                return
+            if vkit:
+                gr.Info(f"✅ {key} downloaded: it's ready on the Video tab.")
+                yield (f"✅ Downloaded to `{path}`. Open the **Video** tab and pick "
+                       f"**{vkit.name}**.",
+                       gr.update(), _selection(rstate, n_ctx, with_projector)[1], gr.update())
                 return
             if kit:
                 gr.Info(f"✅ {key} downloaded: it's ready on the Image tab.")

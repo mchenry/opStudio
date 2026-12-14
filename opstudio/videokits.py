@@ -9,6 +9,7 @@ with sd-server's --offload-to-cpu), downloaded from the Video tab itself.
 Companions are shared between kits and with nothing else, so each is downloaded
 once. All files are ungated on Hugging Face. Sizes are approximate (GB).
 """
+import re
 from dataclasses import dataclass
 
 from .imagekits import Part
@@ -81,3 +82,39 @@ def by_key(key):
 
 def by_file(name):
     return next((k for k in KITS if k.local_name == name), None)
+
+
+_QUANT = re.compile(r"[-.](?:i?q\d[\w-]*|f16|bf16|f32|fp16|fp8[\w-]*)$")
+
+
+def stem(name):
+    """A model file's name without folder, extension or quantization, lowercased:
+    Wan2.2-TI2V-5B-Q8_0.gguf and Wan2.2-TI2V-5B-Q4_K_M.gguf are both
+    "wan2.2-ti2v-5b" ("_" counts as "-"). Repo names work too ("…-GGUF" is dropped)."""
+    s = str(name or "").replace("\\", "/").split("/")[-1].lower()
+    for ext in (".gguf", ".safetensors"):
+        if s.endswith(ext):
+            s = s[:-len(ext)]
+    s = s.replace("_", "-")
+    if s.endswith("-gguf"):
+        s = s[:-5]
+    return _QUANT.sub("", s)
+
+
+def for_file(name):
+    """The kit whose model this file is, in any quantization, or None."""
+    want = stem(name)
+    return next((k for k in KITS if stem(k.local_name) == want), None)
+
+
+def for_repo(repo):
+    """The kit for a Hugging Face repo of one of these models (any uploader), or None."""
+    if not repo:
+        return None
+    exact = next((k for k in KITS if k.repo.lower() == str(repo).lower()
+                  and k.file.endswith(".gguf")), None)
+    return exact or for_file(repo)
+
+
+def names():
+    return ", ".join(k.name for k in KITS)
