@@ -75,6 +75,20 @@ GPU), download it, then **Load** it on the **Chat** tab.
    one you made), choose **Edit it as instructed**, type what to change, and
    **🎨 Generate**. See [Editing and reworking a picture](#editing-and-reworking-a-picture).
 
+**To run headless** (no browser window; full guide: [Headless mode](#headless-mode)):
+
+1. Double-click **`headless.bat`** once: it creates `opstudio.ini` and stops.
+2. Open `opstudio.ini` in Notepad and set `model =` to a model you've downloaded
+   (e.g. `Qwen3-8B-Q4_K_M.gguf`) or a Hugging Face repo (e.g.
+   `unsloth/Qwen3-8B-GGUF`, downloaded first). Save it.
+3. Double-click **`headless.bat`** again. When it says **✅ Serving**, the API is at
+   `http://127.0.0.1:8081/v1`.
+4. To use opStudio from a browser on another computer, also set `page = network`
+   and a `password =` (8+ characters) under `[ui]`, start it again, and open the
+   `http://192.168…:7860` address it prints. See
+   [Using the page from another computer](#using-the-page-from-another-computer).
+5. Stop it with Ctrl+C in its window, or `stop-opStudio.bat`.
+
 Update llama.cpp later with `setup.bat --force`.
 
 ## Setup (macOS / Linux)
