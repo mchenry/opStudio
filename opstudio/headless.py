@@ -123,9 +123,13 @@ def _serve_page(engine, settings, served=None, images=None, image_model=None):
     scheme = "https" if served else "http"
     say(f"   The opStudio page: {scheme}://127.0.0.1:{settings.ui_port}  (this computer)")
     if settings.page == "network":
-        for addr in _network_addresses():
+        addrs = _network_addresses()
+        for addr in addrs:
             say(f"                      {scheme}://{addr}:{settings.ui_port}  (other "
                 "computers on this network)")
+        if not addrs:
+            say(f"                      {scheme}://<this computer's address>:"
+                f"{settings.ui_port}  (other computers: run ipconfig for the IPv4 Address)")
     for line in (served.notes() if served else []):
         say(f"   {line}")
     if settings.page == "network" and not served:
