@@ -92,8 +92,9 @@ def load(path=CONFIG, headless=True):
                               f"and {high}, not {value}.")
         return value
 
-    model = get("model", "model")
-    image_model = get("image", "model")
+    # Only "file =" filled in (an easy slip): a file name works as the model too.
+    model = get("model", "model") or get("model", "file")
+    image_model = get("image", "model") or get("image", "file")
     if not model and not image_model and headless:
         raise ConfigError(f"{path.name} doesn't say which model to load yet. Open it in a "
                           "text editor and fill in “model =” under [model] (a chat model) "
