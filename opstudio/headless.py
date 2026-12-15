@@ -527,7 +527,11 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
         ready.append(f"Images: {image_path.name}\n   {image_api.url}")
     if settings.page != "off":
         scheme = "https" if served else "http"
-        ready.append(f"The opStudio page: {scheme}://127.0.0.1:{settings.ui_port}")
+        page = f"The opStudio page: {scheme}://127.0.0.1:{settings.ui_port}  (this computer)"
+        if settings.page == "network":
+            page += "".join(f"\n   {scheme}://{a}:{settings.ui_port}  (other computers)"
+                            for a in _network_addresses())
+        ready.append(page)
     notify("ready", "\n\n".join(ready))
     try:
         if settings.page != "off":
