@@ -17,6 +17,7 @@ from . import catalog, config, hardware, imagegen, imagekits, modelinfo, paths, 
 from . import progress as progress_mod
 from .engine import Engine, ServerBackend
 from .gpuswap import GpuSwap
+from .tray import Tray
 
 
 class HeadlessError(Exception):
@@ -100,7 +101,7 @@ def _network_addresses():
     return [a for a in found if not a.startswith("127.")]
 
 
-def _serve_page(engine, settings, served=None, images=None, image_model=None):
+def _serve_page(engine, settings, served=None, images=None, image_model=None, tray=None):
     """Serve the opStudio page (models already loaded) until Ctrl+C or Quit. served: the
     HTTPS certificate (tls.Served), or None for plain http. images: the image engine the
     images API uses too (one sd-server, one picture at a time); image_model: the path
@@ -110,6 +111,8 @@ def _serve_page(engine, settings, served=None, images=None, image_model=None):
     if images is None:
         images = imagegen.ImageEngine()
         atexit.register(images.stop)
+        if tray is not None:
+            tray.images = images
     if settings.unload_chat and images.swap is None:
         images.swap = GpuSwap(engine, images)
         atexit.register(images.swap.close)
@@ -432,12 +435,14 @@ def _check_ports(settings, serve_chat, serve_images):
                 f"it first (stop-opStudio.bat), or set another {what} in opstudio.ini.")
 
 
-def run(config_path=None, backend="auto", api_port=None, notify=None):
+def run(config_path=None, backend="auto", api_port=None, notify=None, tray=None):
     """Returns the process exit code. notify(kind, text), when given (headless in the
     background, with no window): kind "created" (opstudio.ini was just made), "error"
-    (couldn't start, or stopped unexpectedly) or "ready" (serving; text says where)."""
+    (couldn't start, or stopped unexpectedly) or "ready" (serving; text says where).
+    tray: the tray.Tray to keep up to date, if any."""
     background = notify is not None         # no window: Ctrl+C isn't an option
     notify = notify or (lambda kind, text: None)
+    tray = tray or Tray()                   # not started: does nothing
     path = Path(config_path) if config_path else config.CONFIG
     engine = images = image_api = None
     model = image_path = None
@@ -456,6 +461,7 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
         if api_port:
             settings.api_port = api_port
         say(f"opStudio headless · settings from {path}")
+        tray.status("getting the models ready (downloading any that are missing)")
         image_name, image_file = settings.image_model, settings.image_file
         if settings.model:
             try:
@@ -478,7 +484,7 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
         if image_name:
             image_path, kit = resolve_image_model(image_name, image_file)
             _ensure_image_engine()
-        engine = Engine(backend, settings.api_port)
+        engine = tray.engine = Engine(backend, settings.api_port)
         if model is not None:
             if engine.backend is None:
                 raise HeadlessError(engine.problem)
@@ -489,16 +495,18 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
             layers = "all" if settings.gpu_layers < 0 else settings.gpu_layers
             say(f"⏳ Loading {model.name} · context {settings.context} · GPU layers: {layers}"
                 + (" · with its vision projector" if projector else "") + "…")
+            tray.status(f"loading {model.name}")
             try:
                 engine.load(str(model), settings.context, settings.gpu_layers, projector)
             except Exception as e:
                 raise HeadlessError(f"Couldn't load {model.name}:\n{e}") from e
         if image_path is not None:
             from .imageapi import ImageAPI
-            images = imagegen.ImageEngine()
+            images = tray.images = imagegen.ImageEngine()
             atexit.register(images.stop)
             if settings.unload_chat:
                 images.swap = GpuSwap(engine, images)
+            tray.status("starting the image engine")
             say(f"⏳ Starting the image engine for {image_path.name}…")
             try:
                 images.start()
@@ -508,6 +516,7 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
             image_api.start()
     except (config.ConfigError, HeadlessError) as e:
         say(f"❌ {e}")
+        tray.failed("couldn't start")
         notify("error", str(e))
         if engine is not None and getattr(engine, "loaded", False):
             engine.unload()
@@ -534,6 +543,8 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
             say("   unload_chat = yes: the chat API is away while a picture is made, then "
                 "comes back by itself")
     ready = []
+    links = {"chat": engine.backend.api_url if model is not None else None,
+             "pictures": image_api.url if image_api is not None else None}
     if model is not None:
         ready.append(f"Chat: {model.name}\n   {engine.backend.api_url}")
     if image_api is not None:
@@ -542,15 +553,21 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
         scheme = "https" if served else "http"
         page = f"The opStudio page: {scheme}://127.0.0.1:{settings.ui_port}  (this computer)"
         if settings.page == "network":
+            addrs = _network_addresses()
             page += "".join(f"\n   {scheme}://{a}:{settings.ui_port}  (other computers)"
-                            for a in _network_addresses())
+                            for a in addrs)
+            if addrs:
+                links["network"] = f"{scheme}://{addrs[0]}:{settings.ui_port}"
         ready.append(page)
+        links["page"] = f"{scheme}://127.0.0.1:{settings.ui_port}/?__theme=dark"
+    tray.ready(**links)
     notify("ready", "\n\n".join(ready))
     try:
         if settings.page != "off":
             return _serve_page(engine, settings, served, images,
-                               str(image_path) if image_path else None)
-        say("   Running in the background: stop it with stop-opStudio.bat." if background
+                               str(image_path) if image_path else None, tray)
+        say("   Running in the background: stop it from its icon near the clock, or with "
+            "stop-opStudio.bat." if background
             else "   Press Ctrl+C to stop (or run stop-opStudio.bat).")
         while True:
             time.sleep(1)
@@ -561,6 +578,7 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
                 say("❌ llama-server stopped unexpectedly. The end of its log:")
                 tail = engine.backend._tail_log(20)
                 say(tail)
+                tray.failed("the chat model stopped unexpectedly")
                 notify("error", "llama-server stopped unexpectedly. The end of its log:\n\n"
                        + "\n".join(tail.splitlines()[-8:]))
                 return 1

@@ -120,6 +120,7 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/library.py` | Lists saved pictures and videos; deletes one (only inside `images\` or `videos\`) |
 | `opstudio/fetch_sd.py` | Downloads the official stable-diffusion.cpp build for this computer |
 | `opstudio/headless.py` | Headless mode: finds (or downloads) the models in `opstudio.ini`, loads them, serves the APIs |
+| `opstudio/tray.py` | The icon near the clock while headless runs in the background (Windows) |
 | `opstudio/imageapi.py` | Headless mode's OpenAI-compatible images API, in front of the image engine |
 | `opstudio/config.py` | Reads `opstudio.ini` (template: `opstudio.example.ini`) |
 | `opstudio/startup.py` | The normal app's model load at start, from `opstudio.ini` |
@@ -230,13 +231,21 @@ walk away), double-click **`headless-background.bat`** instead, once
 
 - It starts headless mode with `pythonw`, which has no window, and returns at
   once: close the terminal whenever you like.
-- When the models are loaded, a pop-up says it's running and where: the chat
-  API, the images API and the page, as set in `opstudio.ini`. If it can't start
-  (no model set, a port in use, a model that won't load), a pop-up says why.
+- An **icon near the clock** (the notification area) shows it's running. Its dot is
+  green when ready, amber while loading or making a picture or video, and red when
+  something failed; hover over it for details. Windows 11 may hide it behind the
+  **^** arrow: drag it out to keep it in view.
+- **Right-click the icon** to open the page, copy the page's, chat API's or images
+  API's address (those that are on in `opstudio.ini`), open the log, or quit.
+- A notification says when the models are loaded. If it can't start (no model set, a
+  port in use, a model that won't load), a pop-up says why.
+- The icon needs the `pystray` package: after updating from an older opStudio, run
+  `setup.bat` once more. Without it, a pop-up says when it's running and where.
 - Everything it would have printed goes to **`logs\headless.log`**: look there for
   download progress, the addresses, and errors.
-- **Stop it** with **`stop-opStudio.bat`**, or **⏻ Quit** on the page if `page` is
-  on. It stops llama-server and sd-server with it.
+- **Stop it** with **Quit opStudio** in the icon's menu, **⏻ Quit** on the page if
+  `page` is on, or **`stop-opStudio.bat`** (the icon may then linger until the mouse
+  passes over it). It stops llama-server and sd-server with it.
 - It keeps running until you stop it, sign out, or restart Windows; it doesn't
   start again by itself after a restart.
 

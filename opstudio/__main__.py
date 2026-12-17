@@ -50,18 +50,24 @@ def _redirect_output():
     sys.stderr = sys.stderr or log
 
 
-def _headless_notify(kind, text):
+def _headless_notify(kind, text, tray=None):
     """Headless mode with no window (headless-background.bat): say how it went in a
-    pop-up, since there's no console to read. "ready" doesn't wait for OK."""
+    pop-up, since there's no console to read. "ready" is a notification from the tray
+    icon when there is one, else a pop-up that doesn't wait for OK."""
     log = paths.LOGS / "headless.log"
     if kind == "error":
         _message_box(f"opStudio headless couldn't run:\n\n{text}\n\nDetails: {log}")
     elif kind == "created":
         _info_box(text)
+    elif kind == "ready" and tray is not None and tray.icon is not None:
+        tray.notify("Running in the background. Right-click this icon, near the clock, "
+                    "for its addresses and to quit.")
     elif kind == "ready":
         threading.Thread(target=_info_box, daemon=True, args=(
             "opStudio headless is running in the background.\n\n" + text
-            + f"\n\nTo stop it: double-click stop-opStudio.bat.\nLog: {log}",),
+            + f"\n\nTo stop it: double-click stop-opStudio.bat.\nLog: {log}"
+            + "\n\nFor an icon near the clock instead of this message, run setup.bat "
+              "again.",),
             name="ready-box").start()
 
 
@@ -267,8 +273,17 @@ def main():
     paths.ensure()
     if args.headless:
         from .headless import run
-        sys.exit(run(args.config, args.backend, args.api_port,
-                     notify=_headless_notify if _no_console() else None))
+        if not _no_console():
+            sys.exit(run(args.config, args.backend, args.api_port))
+        from . import tray
+        icon = tray.Tray()
+        icon.start()                     # no icon: pop-ups say it all
+        try:
+            code = run(args.config, args.backend, args.api_port, tray=icon,
+                       notify=lambda kind, text: _headless_notify(kind, text, icon))
+        finally:
+            tray.hide()
+        sys.exit(code)
     local_only = args.host in ("127.0.0.1", "localhost", "::1")
     served = None
     if args.https == "yes" or (args.https == "auto" and not local_only):

@@ -14,7 +14,7 @@ from pathlib import Path
 import gradio as gr
 
 from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, library, modelinfo, paths, version
-from . import videogen, videokits, videotab
+from . import tray, videogen, videokits, videotab
 from . import progress as progress_mod
 
 GR_MAJOR = int(gr.__version__.split(".")[0])
@@ -664,6 +664,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
 
         def do_quit():
             """Stop the model and the app (there may be no console to close)."""
+            tray.hide()                 # headless in the background has an icon
             if images.swap:
                 images.swap.close()
             engine.unload()
