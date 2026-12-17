@@ -284,7 +284,24 @@ yet. Then:
   and it and the API share one image engine.
 - A chat model and an image model share the GPU. The image engine keeps weights in
   system RAM when the GPU is full, and frees them after 10 idle minutes; still, on a
-  10 GB card pair a small chat model with it, or serve one at a time.
+  10 GB card pair a small chat model with it, serve one at a time, or set
+  `unload_chat` (below).
+
+### Giving pictures and videos the whole GPU
+
+With `unload_chat = yes` under `[image]` in `opstudio.ini`, opStudio unloads the chat
+model while a picture or video is being made and loads it again afterwards, with the
+same settings. It works in headless mode (the images API and the page) and in the
+normal opStudio. The default is `no`.
+
+- A chat reply being written finishes first (opStudio waits up to 5 minutes, then
+  reports that the chat model is busy).
+- Until the chat model is back, the Chat tab says it's unloaded and programs calling
+  the chat API can't connect: have them retry.
+- The image engine is stopped afterwards to free the GPU, so every picture loads the
+  image model afresh. Pictures that are waiting their turn, or asked for together
+  (`n` in the API), share one unload and reload.
+- **Unload** on the Chat tab while it's away keeps it unloaded.
 
 ### Loading a model at start
 
@@ -617,7 +634,8 @@ Image models live in `image-models\` (sorted into the `diffusion_models`,
 sd-server keeps parts it isn't using in system RAM (`--offload-to-cpu`), so a
 Qwen-Image Q8_0 file works on a 10 GB card, and it frees its memory after 10 idle
 minutes. If a chat model is loaded it shares the GPU and pictures come out slower:
-unload it on the Chat tab first. Other families, and other editing models such as
+unload it on the Chat tab first, or set `unload_chat = yes` in `opstudio.ini`. Other
+families, and other editing models such as
 Qwen-Image-Edit (Qwen-Image 2.1 edits by itself), show as "can't run yet"; the list
 is `KITS` in `opstudio/imagekits.py`, which names the sd-server recipe for each
 family.

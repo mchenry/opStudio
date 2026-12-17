@@ -197,7 +197,10 @@ def build(images, engine):
             return
         use_pic = picture if kit.picture != "none" else None
         note = ""
-        if getattr(engine, "loaded", False):
+        if images.swap and (engine.loaded or engine.aside):
+            note = ("\n\nThe chat model is unloaded while this runs, and loads again by "
+                    "itself afterwards.")
+        elif getattr(engine, "loaded", False):
             note = ("\n\nA chat model is loaded and using GPU memory, so this will be "
                     "slower. Unload it on the Chat tab to give the GPU to video.")
         n = videogen.align_frames(frames)

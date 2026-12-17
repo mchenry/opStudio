@@ -192,79 +192,80 @@ def generate(images, kit, prompt, negative="", width=832, height=480, frames=33,
     if kit.picture == "none" and picture:
         raise RuntimeError(f"{kit.name} can't start from a picture: remove it, or "
                            "choose a model that can.")
-    images.start()
-    ids = images._file_ids()
+    with images.gpu():
+        images.start()
+        ids = images._file_ids()
 
-    def file_id(path):
-        fid = ids.get(str(Path(path).resolve()))
-        if fid is None:
-            raise RuntimeError(f"The engine can't see {Path(path).name}. It must be inside "
-                               "opStudio's image-models folder.")
-        return fid
-    models = {"diffusion_model": file_id(model_path(kit))}
-    for part in kit.parts:
-        models[part.slot] = file_id(part_file(part))
-    seed = int(seed)
-    if seed < 0:
-        seed = random.randint(0, 2 ** 31 - 1)
-    body = {"prompt": prompt, "negative_prompt": negative or "",
-            "width": int(width), "height": int(height), "seed": seed,
-            "video_frames": align_frames(frames), "fps": int(fps),
-            "preview": "proj", "preview_interval": 1,
-            "sample_params": {"sample_steps": int(steps), "flow_shift": float(flow_shift),
-                              "guidance": {"txt_cfg": float(cfg)}},
-            "model": {"recipe": kit.recipe, "models": models}}
-    if picture:
-        body["init_image"] = base64.b64encode(picture).decode("ascii")
-    r = None
-    for fmt in FORMATS:
-        if fmt:
-            body["output_format"] = fmt
-        else:
-            body.pop("output_format", None)
-        r = httpx.post(f"{images.base}/sdcpp/v1/vid_gen", json=body, timeout=30)
-        if r.status_code == 202:
-            break
-        text = imagegen._error_text(r) or ""
-        if not (fmt and r.status_code in (400, 422) and "format" in text.lower()):
-            break                    # a real error, not "this build can't write <fmt>"
-    if r.status_code != 202:
-        raise RuntimeError(f"The engine refused the request ({r.status_code}): "
-                           f"{imagegen._error_text(r)}")
-    images.job_id = r.json()["id"]
-    started = time.time()
-    try:
-        while True:
-            time.sleep(1.0)
-            job = httpx.get(f"{images.base}/sdcpp/v1/jobs/{images.job_id}", timeout=30).json()
-            status = job.get("status")
-            if status == "completed":
-                result = job.get("result") or {}
-                video = _video_of(result)
-                if not video:
-                    raise RuntimeError("The engine finished without a video.")
-                data, mime = video
-                out = save_video(data, mime, seed)
-                yield {"done": True, "video": out, "seed": seed,
-                       "elapsed_s": time.time() - started,
-                       "frames": result.get("frame_count")}
-                return
-            if status in ("failed", "cancelled"):
-                if status == "cancelled":
-                    raise RuntimeError("Stopped.")
-                err = job.get("error") or {}
-                raise RuntimeError((err.get("message") or "Generation failed.")
-                                   + f"\n\n{images._tail_log(15)}")
-            prog = job.get("progress") or {}
-            prev = job.get("preview") or {}
-            yield {"stage": prog.get("stage") or status or "queued",
-                   "detail": prog.get("detail") or "",
-                   "completed": prog.get("completed"), "total": prog.get("total"),
-                   "elapsed_s": time.time() - started, "seed": seed,
-                   "preview": base64.b64decode(prev["b64_json"])
-                   if prev.get("b64_json") else None}
-    finally:
-        images.job_id = None
+        def file_id(path):
+            fid = ids.get(str(Path(path).resolve()))
+            if fid is None:
+                raise RuntimeError(f"The engine can't see {Path(path).name}. It must be inside "
+                                   "opStudio's image-models folder.")
+            return fid
+        models = {"diffusion_model": file_id(model_path(kit))}
+        for part in kit.parts:
+            models[part.slot] = file_id(part_file(part))
+        seed = int(seed)
+        if seed < 0:
+            seed = random.randint(0, 2 ** 31 - 1)
+        body = {"prompt": prompt, "negative_prompt": negative or "",
+                "width": int(width), "height": int(height), "seed": seed,
+                "video_frames": align_frames(frames), "fps": int(fps),
+                "preview": "proj", "preview_interval": 1,
+                "sample_params": {"sample_steps": int(steps), "flow_shift": float(flow_shift),
+                                  "guidance": {"txt_cfg": float(cfg)}},
+                "model": {"recipe": kit.recipe, "models": models}}
+        if picture:
+            body["init_image"] = base64.b64encode(picture).decode("ascii")
+        r = None
+        for fmt in FORMATS:
+            if fmt:
+                body["output_format"] = fmt
+            else:
+                body.pop("output_format", None)
+            r = httpx.post(f"{images.base}/sdcpp/v1/vid_gen", json=body, timeout=30)
+            if r.status_code == 202:
+                break
+            text = imagegen._error_text(r) or ""
+            if not (fmt and r.status_code in (400, 422) and "format" in text.lower()):
+                break                    # a real error, not "this build can't write <fmt>"
+        if r.status_code != 202:
+            raise RuntimeError(f"The engine refused the request ({r.status_code}): "
+                               f"{imagegen._error_text(r)}")
+        images.job_id = r.json()["id"]
+        started = time.time()
+        try:
+            while True:
+                time.sleep(1.0)
+                job = httpx.get(f"{images.base}/sdcpp/v1/jobs/{images.job_id}", timeout=30).json()
+                status = job.get("status")
+                if status == "completed":
+                    result = job.get("result") or {}
+                    video = _video_of(result)
+                    if not video:
+                        raise RuntimeError("The engine finished without a video.")
+                    data, mime = video
+                    out = save_video(data, mime, seed)
+                    yield {"done": True, "video": out, "seed": seed,
+                           "elapsed_s": time.time() - started,
+                           "frames": result.get("frame_count")}
+                    return
+                if status in ("failed", "cancelled"):
+                    if status == "cancelled":
+                        raise RuntimeError("Stopped.")
+                    err = job.get("error") or {}
+                    raise RuntimeError((err.get("message") or "Generation failed.")
+                                       + f"\n\n{images._tail_log(15)}")
+                prog = job.get("progress") or {}
+                prev = job.get("preview") or {}
+                yield {"stage": prog.get("stage") or status or "queued",
+                       "detail": prog.get("detail") or "",
+                       "completed": prog.get("completed"), "total": prog.get("total"),
+                       "elapsed_s": time.time() - started, "seed": seed,
+                       "preview": base64.b64decode(prev["b64_json"])
+                       if prev.get("b64_json") else None}
+        finally:
+            images.job_id = None
 
 
 def _video_of(result):

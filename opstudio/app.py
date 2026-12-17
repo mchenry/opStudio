@@ -576,10 +576,17 @@ def build_app(engine, images=None, startup=None, image_model=None):
                 return
             if not model_path:
                 raise gr.Error("Pick a model first (download one on the Discover tab).")
+            if images.swap and images.swap.users:
+                gr.Warning("A picture or video is being made and needs the GPU: load the "
+                           "model when it's done.")
+                yield gr.update(), ready
+                return
             name = Path(model_path).name
             yield (f"⏳ Loading **{name}**… a large model can take a minute.",
                    gr.update(value="⏳ Loading…", interactive=False))
             try:
+                if images.swap:
+                    images.stop()       # idle, but maybe still holding GPU memory
                 engine.load(model_path, int(n_ctx), int(n_gpu),
                             catalog.find_projector(model_path))
             except Exception as e:   # show the reason (e.g. out of VRAM) in the UI
@@ -590,8 +597,8 @@ def build_app(engine, images=None, startup=None, image_model=None):
             yield engine.status(), ready
 
         def do_unload():
-            name = engine.model_name
-            engine.unload()
+            name = engine.model_name or engine.aside_name
+            engine.unload()             # one set aside won't come back, either
             gr.Info(f"{name} unloaded: its GPU memory is free again." if name else
                     "No model was loaded.")
             return engine.status()
@@ -607,7 +614,9 @@ def build_app(engine, images=None, startup=None, image_model=None):
                 yield unchanged
                 return
             if not engine.loaded:
-                gr.Warning("Load a model first.")
+                gr.Warning(f"{engine.aside_name} is unloaded while a picture or video is "
+                           "made. It loads again by itself: try again in a moment."
+                           if engine.aside and not engine.aside_problem else "Load a model first.")
                 yield unchanged
                 return
             if files and not engine.vision:
@@ -655,6 +664,8 @@ def build_app(engine, images=None, startup=None, image_model=None):
 
         def do_quit():
             """Stop the model and the app (there may be no console to close)."""
+            if images.swap:
+                images.swap.close()
             engine.unload()
             images.stop()
             threading.Timer(1.0, lambda: os._exit(0)).start()   # let this reply reach the page
@@ -1147,7 +1158,10 @@ def build_app(engine, images=None, startup=None, image_model=None):
                 yield gr.update(), gr.update(), gr.update(), session, ready, gr.update()
                 return
             note = ""
-            if engine.loaded:
+            if images.swap and (engine.loaded or engine.aside):
+                note = ("\n\nThe chat model is unloaded while this runs, and loads again "
+                        "by itself afterwards.")
+            elif engine.loaded:
                 note = ("\n\nA chat model is loaded and using GPU memory, so this can be "
                         "slower. Unload it on the Chat tab to give the GPU to images.")
             first = "⏳ Starting the image engine…" if not images.running else "⏳ Starting…"

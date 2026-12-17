@@ -280,7 +280,9 @@ def main():
             return
 
     from .app import build_app       # imported late so --help is fast
+    from . import config
     from .engine import Engine
+    from .gpuswap import GpuSwap
     from .imagegen import ImageEngine
     from .startup import StartupLoad
 
@@ -290,6 +292,9 @@ def main():
     images = ImageEngine(args.image_port)
     atexit.register(engine.unload)   # never leave llama-server holding VRAM
     atexit.register(images.stop)     # ...or sd-server
+    if config.unload_chat(args.config):
+        images.swap = GpuSwap(engine, images)
+        atexit.register(images.swap.close)
     demo = build_app(engine, images, startup)
     _write_running(args.port)
     atexit.register(_clear_running)

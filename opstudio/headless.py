@@ -16,6 +16,7 @@ from pathlib import Path
 from . import catalog, config, hardware, imagegen, imagekits, modelinfo, paths, tls
 from . import progress as progress_mod
 from .engine import Engine, ServerBackend
+from .gpuswap import GpuSwap
 
 
 class HeadlessError(Exception):
@@ -109,6 +110,9 @@ def _serve_page(engine, settings, served=None, images=None, image_model=None):
     if images is None:
         images = imagegen.ImageEngine()
         atexit.register(images.stop)
+    if settings.unload_chat and images.swap is None:
+        images.swap = GpuSwap(engine, images)
+        atexit.register(images.swap.close)
     demo = build_app(engine, images, image_model=image_model)
     auth = (settings.username, settings.password) if settings.password else None
     launcher._write_running(settings.ui_port)
@@ -493,6 +497,8 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
             from .imageapi import ImageAPI
             images = imagegen.ImageEngine()
             atexit.register(images.stop)
+            if settings.unload_chat:
+                images.swap = GpuSwap(engine, images)
             say(f"⏳ Starting the image engine for {image_path.name}…")
             try:
                 images.start()
@@ -524,6 +530,9 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
             "application/json\" -d \"{\\\"prompt\\\":\\\"a red fox in the snow\\\","
             "\\\"size\\\":\\\"1024x1024\\\"}\"")
         say(f"   Pictures are also saved in {paths.IMAGES}")
+        if model is not None and settings.unload_chat:
+            say("   unload_chat = yes: the chat API is away while a picture is made, then "
+                "comes back by itself")
     ready = []
     if model is not None:
         ready.append(f"Chat: {model.name}\n   {engine.backend.api_url}")
@@ -546,7 +555,9 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
         while True:
             time.sleep(1)
             proc = getattr(engine.backend, "proc", None)
-            if model is not None and proc is not None and proc.poll() is not None:
+            making = images is not None and images.swap and images.swap.users
+            if (proc is not None and proc.poll() is not None and engine.loaded
+                    and engine.backend.proc is proc and not making):
                 say("❌ llama-server stopped unexpectedly. The end of its log:")
                 tail = engine.backend._tail_log(20)
                 say(tail)
@@ -557,6 +568,8 @@ def run(config_path=None, backend="auto", api_port=None, notify=None):
         say("\n⏹ Stopping…")
         return 0
     finally:
+        if images is not None and images.swap:
+            images.swap.close()
         if image_api is not None:
             image_api.stop()
         if images is not None:

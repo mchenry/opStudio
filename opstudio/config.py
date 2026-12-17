@@ -30,6 +30,7 @@ class Settings:
     image_model: str = ""       # headless: an image model to serve too (or instead)
     image_file: str = ""
     image_api_port: int = 8082  # headless: the OpenAI-compatible images API
+    unload_chat: bool = False   # unload the chat model while a picture/video is made
     api_port: int = 8081
     page: str = "off"           # the opStudio page while headless: off, local or network
     ui_port: int = 7860
@@ -138,8 +139,18 @@ def load(path=CONFIG, headless=True):
         load_at_start=yes_no("model", "load_at_start"),
         image_model=image_model, image_file=get("image", "file"),
         image_api_port=number("image", "api_port", 8082, 1, 65535),
+        unload_chat=yes_no("image", "unload_chat", "no"),
         api_port=number("server", "api_port", 8081, 1, 65535),
         page=page, ui_port=number("ui", "port", 7860, 1, 65535),
         username=username, password=password,
         https=https, cert_file=cert_file, key_file=key_file,
         path=path)
+
+
+def unload_chat(path=None):
+    """The normal app: [image] unload_chat. No or broken opstudio.ini: False (the Chat
+    tab reports what's wrong with it)."""
+    try:
+        return load(path or CONFIG, headless=False).unload_chat
+    except ConfigError:
+        return False

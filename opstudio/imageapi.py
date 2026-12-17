@@ -150,7 +150,8 @@ class ImageAPI:
         if fmt not in ("b64_json", "url"):
             raise RequestError("response_format must be b64_json or url.")
         data = []
-        with self.busy:
+        # gpu() first: requests waiting their turn keep the chat model unloaded
+        with self.images.gpu(), self.busy:
             for i in range(n):
                 done = None
                 for step in self.images.generate(

@@ -95,6 +95,19 @@ class ServerBackend:
         self.unload()
         raise RuntimeError("Timed out waiting for llama-server to load the model.")
 
+    def busy(self):
+        """True while llama-server is answering anyone (the page or an API client)."""
+        try:
+            r = httpx.get(f"{self.base}/slots", timeout=5)
+            return r.status_code == 200 and any(s.get("is_processing") for s in r.json())
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+            return False
+
+    def abort_load(self):
+        proc = self.proc
+        if proc is not None:
+            proc.terminate()            # load() notices and raises
+
     def unload(self):
         if self.proc is not None:
             if self.proc.poll() is None:
@@ -146,6 +159,12 @@ class PythonBackend:
         from llama_cpp import Llama
         self.llm = Llama(model_path=str(model_path), n_ctx=n_ctx,
                          n_gpu_layers=n_gpu_layers, verbose=False)
+
+    def busy(self):
+        return False                    # Engine counts its own chats
+
+    def abort_load(self):
+        pass                            # can't be interrupted
 
     def unload(self):
         if self.llm is not None:
@@ -205,6 +224,9 @@ class Engine:
         self.n_gpu_layers = None
         self.projector = None
         self.projector_ignored = False
+        self.aside = None       # load() arguments of a model set aside (see gpuswap)
+        self.aside_problem = None   # why it couldn't be loaded again
+        self._chats = 0         # replies being streamed now
         self._lock = threading.Lock()
 
     @property
@@ -231,23 +253,79 @@ class Engine:
     def load(self, model_path, n_ctx, n_gpu_layers, projector=None):
         if self.backend is None:
             raise RuntimeError(self.problem)
-        use = projector if self.backend.supports_vision else None
         with self._lock:
-            self.model_path = self.projector = None
-            self.backend.load(model_path, n_ctx, n_gpu_layers, use)
-            self.model_path, self.n_ctx, self.n_gpu_layers = model_path, n_ctx, n_gpu_layers
-            self.projector = use
-            self.projector_ignored = bool(projector) and not use
+            self.aside = None
+            self._load_locked(model_path, n_ctx, n_gpu_layers, projector)
+
+    def _load_locked(self, model_path, n_ctx, n_gpu_layers, projector):
+        use = projector if self.backend.supports_vision else None
+        self.model_path = self.projector = None
+        self.backend.load(model_path, n_ctx, n_gpu_layers, use)
+        self.model_path, self.n_ctx, self.n_gpu_layers = model_path, n_ctx, n_gpu_layers
+        self.projector = use
+        self.projector_ignored = bool(projector) and not use
 
     def unload(self):
         if self.backend is None:
             return
         with self._lock:
-            self.backend.unload()
+            self.aside = None
             self.model_path = None
+            self.backend.unload()
+
+    # ---------- making room for pictures and videos (gpuswap) ----------
+
+    def busy(self):
+        """True while a reply is being written."""
+        return self.loaded and (self._chats > 0 or self.backend.busy())
+
+    def abort_load(self):
+        if self.backend is not None:
+            self.backend.abort_load()
+
+    def set_aside(self):
+        """Unload the model but remember it for bring_back(). Returns its name, or None
+        when none was loaded. Waits for a load in progress."""
+        if self.backend is None:
+            return None
+        with self._lock:
+            if not self.loaded:
+                return None
+            name = self.model_name
+            self.aside = (self.model_path, self.n_ctx, self.n_gpu_layers, self.projector)
+            self.aside_problem = None
+            self.model_path = None          # first: the process stopping is no crash
+            self.backend.unload()
+            return name
+
+    def bring_back(self):
+        """Load the model set aside again. Returns its name, or None if there's none
+        (unloaded or replaced by hand meanwhile). On failure it stays set aside."""
+        with self._lock:
+            if self.aside is None:
+                return None
+            try:
+                self._load_locked(*self.aside)
+            except Exception as e:
+                self.aside_problem = str(e)
+                raise
+            self.aside = None
+            return self.model_name
+
+    @property
+    def aside_name(self):
+        aside = self.aside
+        return Path(aside[0]).name if aside else None
 
     def status(self):
         if not self.loaded:
+            if self.aside_name and self.aside_problem:
+                return (f"⚠️ **{self.aside_name}** couldn't be loaded again after a picture "
+                        "or video. Load it with the button above (or it's tried again after "
+                        f"the next one).\n\n```\n{self.aside_problem}\n```")
+            if self.aside_name:
+                return (f"⏸ **{self.aside_name}** is unloaded to give the GPU to a picture "
+                        "or video. It loads again by itself afterwards.")
             return "No model loaded."
         layers = "all" if self.n_gpu_layers < 0 else self.n_gpu_layers
         text = (f"✅ **{self.model_name}** · context {self.n_ctx} · "
@@ -265,6 +343,13 @@ class Engine:
         """Stream a reply. Yields dicts with cumulative thinking/answer and stats."""
         if not self.loaded:
             raise RuntimeError("No model loaded.")
+        self._chats += 1
+        try:
+            yield from self._chat(messages, temperature, top_p, max_tokens)
+        finally:
+            self._chats -= 1
+
+    def _chat(self, messages, temperature, top_p, max_tokens):
         reasoning = content = ""
         timings = None
         pieces = 0

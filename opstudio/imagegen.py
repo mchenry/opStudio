@@ -14,6 +14,7 @@ import random
 import subprocess
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import httpx
@@ -120,6 +121,11 @@ class ImageEngine:
         self._lock = threading.Lock()
         self.job_id = None
         self.installing = False
+        self.swap = None        # a gpuswap.GpuSwap: unload the chat model meanwhile
+
+    def gpu(self):
+        """Wrap the making of a picture or video in this (see gpuswap)."""
+        return self.swap.turn() if self.swap else nullcontext()
 
     @property
     def installed(self):
@@ -240,74 +246,75 @@ class ImageEngine:
             raise RuntimeError("Some parts this model needs aren't downloaded yet: "
                                + ", ".join(p.label for p in missing)
                                + ". Press “Download missing parts”.")
-        self.start()
-        ids = self._file_ids()
+        with self.gpu():
+            self.start()
+            ids = self._file_ids()
 
-        def file_id(path):
-            fid = ids.get(str(Path(path).resolve()))
-            if fid is None:
-                raise RuntimeError(f"The image engine can't see {Path(path).name}. "
-                                   "It must be inside opStudio's image-models folder.")
-            return fid
-        models = {"diffusion_model": file_id(model_path)}
-        for part in (kit.all_parts if editing else kit.parts):
-            models[part.slot] = file_id(part_path(part))
-        seed = int(seed)
-        if seed < 0:
-            seed = random.randint(0, 2 ** 31 - 1)    # chosen here so it can be shown
-        body = {"prompt": prompt, "negative_prompt": negative or "",
-                "width": int(width), "height": int(height), "seed": seed,
-                "batch_count": 1, "preview": "proj", "preview_interval": 1,
-                "output_format": "png",
-                "sample_params": {"guidance": {"txt_cfg": float(cfg)}},
-                "model": {"recipe": kit.recipe, "models": models}}
-        if kit.guidance is not None:
-            body["sample_params"]["guidance"]["distilled_guidance"] = float(kit.guidance)
-        if not kit.fixed_steps:
-            body["sample_params"]["sample_steps"] = int(steps)
-        if picture:
-            b64 = base64.b64encode(picture).decode("ascii")
-            if editing:
-                body["ref_images"] = [b64] + [   # the picture(s) to change, as instructed
-                    base64.b64encode(p).decode("ascii") for p in more_pictures if p]
-            else:
-                body["init_image"] = b64          # the picture to repaint
-                body["strength"] = max(0.0, min(1.0, float(strength)))
-        r = httpx.post(f"{self.base}/sdcpp/v1/img_gen", json=body, timeout=30)
-        if r.status_code != 202:
-            raise RuntimeError(f"The image engine refused the request "
-                               f"({r.status_code}): {_error_text(r)}")
-        self.job_id = r.json()["id"]
-        started = time.time()
-        try:
-            while True:
-                time.sleep(0.5)
-                job = httpx.get(f"{self.base}/sdcpp/v1/jobs/{self.job_id}", timeout=30).json()
-                status = job.get("status")
-                if status == "completed":
-                    images = (job.get("result") or {}).get("images") or []
-                    if not images:
-                        raise RuntimeError("The image engine finished without an image.")
-                    out = save_image(base64.b64decode(images[0]["b64_json"]), seed)
-                    yield {"done": True, "image": out, "seed": seed,
-                           "elapsed_s": time.time() - started}
-                    return
-                if status in ("failed", "cancelled"):
-                    err = job.get("error") or {}
-                    if status == "cancelled":
-                        raise RuntimeError("Stopped.")
-                    raise RuntimeError((err.get("message") or "Generation failed.")
-                                       + f"\n\n{self._tail_log(15)}")
-                prog = job.get("progress") or {}
-                prev = job.get("preview") or {}
-                yield {"stage": prog.get("stage") or status or "queued",
-                       "detail": prog.get("detail") or "",
-                       "completed": prog.get("completed"), "total": prog.get("total"),
-                       "elapsed_s": time.time() - started, "seed": seed,
-                       "preview": base64.b64decode(prev["b64_json"])
-                       if prev.get("b64_json") else None}
-        finally:
-            self.job_id = None
+            def file_id(path):
+                fid = ids.get(str(Path(path).resolve()))
+                if fid is None:
+                    raise RuntimeError(f"The image engine can't see {Path(path).name}. "
+                                       "It must be inside opStudio's image-models folder.")
+                return fid
+            models = {"diffusion_model": file_id(model_path)}
+            for part in (kit.all_parts if editing else kit.parts):
+                models[part.slot] = file_id(part_path(part))
+            seed = int(seed)
+            if seed < 0:
+                seed = random.randint(0, 2 ** 31 - 1)    # chosen here so it can be shown
+            body = {"prompt": prompt, "negative_prompt": negative or "",
+                    "width": int(width), "height": int(height), "seed": seed,
+                    "batch_count": 1, "preview": "proj", "preview_interval": 1,
+                    "output_format": "png",
+                    "sample_params": {"guidance": {"txt_cfg": float(cfg)}},
+                    "model": {"recipe": kit.recipe, "models": models}}
+            if kit.guidance is not None:
+                body["sample_params"]["guidance"]["distilled_guidance"] = float(kit.guidance)
+            if not kit.fixed_steps:
+                body["sample_params"]["sample_steps"] = int(steps)
+            if picture:
+                b64 = base64.b64encode(picture).decode("ascii")
+                if editing:
+                    body["ref_images"] = [b64] + [   # the picture(s) to change, as instructed
+                        base64.b64encode(p).decode("ascii") for p in more_pictures if p]
+                else:
+                    body["init_image"] = b64          # the picture to repaint
+                    body["strength"] = max(0.0, min(1.0, float(strength)))
+            r = httpx.post(f"{self.base}/sdcpp/v1/img_gen", json=body, timeout=30)
+            if r.status_code != 202:
+                raise RuntimeError(f"The image engine refused the request "
+                                   f"({r.status_code}): {_error_text(r)}")
+            self.job_id = r.json()["id"]
+            started = time.time()
+            try:
+                while True:
+                    time.sleep(0.5)
+                    job = httpx.get(f"{self.base}/sdcpp/v1/jobs/{self.job_id}", timeout=30).json()
+                    status = job.get("status")
+                    if status == "completed":
+                        images = (job.get("result") or {}).get("images") or []
+                        if not images:
+                            raise RuntimeError("The image engine finished without an image.")
+                        out = save_image(base64.b64decode(images[0]["b64_json"]), seed)
+                        yield {"done": True, "image": out, "seed": seed,
+                               "elapsed_s": time.time() - started}
+                        return
+                    if status in ("failed", "cancelled"):
+                        err = job.get("error") or {}
+                        if status == "cancelled":
+                            raise RuntimeError("Stopped.")
+                        raise RuntimeError((err.get("message") or "Generation failed.")
+                                           + f"\n\n{self._tail_log(15)}")
+                    prog = job.get("progress") or {}
+                    prev = job.get("preview") or {}
+                    yield {"stage": prog.get("stage") or status or "queued",
+                           "detail": prog.get("detail") or "",
+                           "completed": prog.get("completed"), "total": prog.get("total"),
+                           "elapsed_s": time.time() - started, "seed": seed,
+                           "preview": base64.b64decode(prev["b64_json"])
+                           if prev.get("b64_json") else None}
+            finally:
+                self.job_id = None
 
     def cancel(self):
         job = self.job_id
