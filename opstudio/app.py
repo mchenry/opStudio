@@ -583,10 +583,12 @@ def build_app(engine, images=None, startup=None, image_model=None):
                               "below a picture you made",
                         type="pil", sources=["upload", "clipboard"], height=220)
                     img_mode = gr.Radio(
-                        [REWORK, EDIT], value=REWORK, visible=False,
+                        [EDIT, REWORK], value=EDIT, visible=False,
                         label="What to do with the picture",
-                        info="Rework: repaint it in the prompt's direction. Edit: change "
-                             "just what you ask, keep the rest.")
+                        info="Edit: change just what you ask, keep the rest. Rework: "
+                             "repaint it in the prompt's direction.")
+                    # What the user chose, kept while a model that can only rework is picked
+                    img_want = gr.State(EDIT)
                     img_src2 = gr.Image(
                         label="Picture 2 (optional): to combine with the first one. In "
                               "the instruction, call them picture 1 and picture 2",
@@ -1408,7 +1410,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
             if kit:
                 cfg = gr.update(value=kit.edit_cfg if editing and kit.edit_cfg else kit.cfg)
             return (gr.update(visible=has_picture, value=mode,
-                              choices=[REWORK, EDIT] if can_edit else [REWORK]),
+                              choices=[EDIT, REWORK] if can_edit else [REWORK]),
                     gr.update(visible=has_picture and mode == REWORK),
                     gr.update(label="What to change" if editing else "Prompt",
                               placeholder=(EDIT2_HINT if has_second else EDIT_HINT)
@@ -1433,11 +1435,11 @@ def build_app(engine, images=None, startup=None, image_model=None):
 
         def use_picture(picture, path):
             """✏️ under the result: start from that picture. Outputs: the picture box and
-            the mode (Edit when the model can, else Rework)."""
+            the mode (Edit when the model can, else Rework), the wanted mode."""
             if picture is None:
-                return gr.update(), gr.update()
+                return gr.update(), gr.update(), gr.update()
             kit = imagegen.kit_of(path) if path else None
-            return picture, gr.update(value=EDIT if kit and kit.edit else REWORK)
+            return picture, gr.update(value=EDIT if kit and kit.edit else REWORK), EDIT
 
         def saved_pictures():
             return library.saved(paths.IMAGES, library.PICTURE_EXTS)
@@ -1512,12 +1514,14 @@ def build_app(engine, images=None, startup=None, image_model=None):
                         js=_ask_then(SETUP_CONFIRM_JS, 0))
         img_model_dd.change(on_img_model, img_model_dd,
                             [img_info_md, parts_btn, img_w, img_h, img_steps, img_cfg]).then(
-            on_img_mode, [img_mode, img_src, img_model_dd, img_src2], mode_outs)
-        img_src.change(on_img_src, [img_src, img_model_dd, img_mode, img_src2],
+            on_img_mode, [img_want, img_src, img_model_dd, img_src2], mode_outs)
+        img_src.change(on_img_src, [img_src, img_model_dd, img_want, img_src2],
                        mode_outs + [img_w, img_h])
+        img_mode.input(lambda mode: mode, img_mode, img_want, queue=False)
         img_mode.change(on_img_mode, [img_mode, img_src, img_model_dd, img_src2], mode_outs)
         img_src2.change(on_img_mode, [img_mode, img_src, img_model_dd, img_src2], mode_outs)
-        use_btn.click(use_picture, [img_out, img_model_dd], [img_src, img_mode])
+        use_btn.click(use_picture, [img_out, img_model_dd],
+                      [img_src, img_mode, img_want])
 
         def on_page_open():
             """Each time a browser opens the page: show the model that's loaded now

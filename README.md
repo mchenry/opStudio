@@ -590,8 +590,8 @@ The example uses Qwen-Image 2.1 Turbo, set up as in
 
    **Width** and **Height** (under *More settings*) change to the picture's shape,
    about 1 megapixel.
-3. **Choose Edit it as instructed.** The **Strength** slider hides, and the prompt
-   box becomes **What to change**.
+3. **Leave Edit it as instructed chosen.** It's the default when the model can edit,
+   and the prompt box becomes **What to change**.
 4. **Say what to change.** One change at a time works best, said plainly, e.g.
    *make the sky stormy* or *replace the dog with a cat*. To change text in the
    picture, quote it: *change the sign to say "OPEN"*.
