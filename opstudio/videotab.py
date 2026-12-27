@@ -1,5 +1,7 @@
 """The Video tab: text or a picture to a short video, with the image engine.
 
+Videos are made as jobs (see jobs.py) that go on when the page is gone.
+
 build() is called inside app.build_app's gr.Blocks, between the other tabs.
 """
 import io
@@ -42,7 +44,7 @@ def saved_choices():
 def build(images, engine):
     """images: the imagegen.ImageEngine (shared with the Image tab); engine: the
     chat engine (only to warn when a chat model holds GPU memory)."""
-    from .app import _ask_then, delete_js     # app imports this module
+    from .app import BUSY, _ask_then, delete_js, waiting_js     # app imports this module
     first = videokits.KITS[0]
     with gr.Tab("Video") as vid_tab:
         gr.Markdown("Make a short video clip from a prompt, or animate a picture. "
@@ -58,7 +60,7 @@ def build(images, engine):
                 vid_src = gr.Image(label=PICTURE_LABELS[first.picture], type="pil",
                                    sources=["upload", "clipboard"], height=200)
                 vid_prompt = gr.Textbox(
-                    label="Prompt", lines=4,
+                    label="Prompt", lines=4, elem_id="ops-vid-prompt",
                     placeholder="e.g. a red fox trots through fresh snow, slow camera pan, "
                                 "soft morning light")
                 with gr.Accordion("More settings", open=False):
@@ -84,7 +86,8 @@ def build(images, engine):
                     vid_seed = gr.Number(value=-1, precision=0,
                                          label="Seed (-1 = random; reuse one to repeat a clip)")
                 with gr.Row():
-                    vid_gen_btn = gr.Button("🎬 Generate", variant="primary")
+                    vid_gen_btn = gr.Button("🎬 Generate", variant="primary",
+                                            elem_id="ops-vid-gen")
                     vid_stop_btn = gr.Button("Stop")
                 vid_status = gr.Markdown()
             with gr.Column(scale=2):
@@ -239,6 +242,28 @@ def build(images, engine):
             else:
                 yield out + (gr.update(), gr.update(), gr.update())
 
+    def generate_video(*args):
+        """Makes the video as a job, which goes on without the page."""
+        job = images.work.start("video", do_generate_tracked(*args))
+        if job is None:
+            gr.Warning(BUSY)
+            yield (gr.update(),) * 7
+            return
+        yield from job.follow()
+
+    def follow_video(label):
+        """The page was opened, or is back after losing its connection: show the video
+        being made. `label`: the Generate button's, which tells whether this page still
+        waits for one. Outputs: as do_generate_tracked."""
+        keep = gr.update()
+        waiting = str(label).startswith("⏳")
+        yield (keep, gr.update(visible=False) if waiting else keep, keep,
+               gr.update(value="🎬 Generate", interactive=True) if waiting else keep,
+               gr.update(choices=saved_choices()), keep, keep)
+        job = images.work.last("video")
+        if job is not None and (job.running or waiting):
+            yield from job.follow()
+
     def on_saved_pick(path):
         """A saved video was chosen. Outputs: video, path, 🗑."""
         if not path:
@@ -270,10 +295,12 @@ def build(images, engine):
     vid_model.change(on_model, [vid_model, vid_src], model_outputs)
     vid_src.change(on_picture, [vid_src, vid_model], [vid_w, vid_h])
     vid_dl_btn.click(do_download, vid_model, [vid_info, vid_dl_btn, vid_model])
-    gr.on([vid_gen_btn.click, vid_prompt.submit], do_generate_tracked,
+    vid_outs = [vid_status, vid_preview, vid_out, vid_gen_btn, vid_saved, vid_current,
+                vid_del_btn]
+    making = gr.on(
+          [vid_gen_btn.click, vid_prompt.submit], generate_video,
           [vid_model, vid_src, vid_prompt, vid_negative] + settings + [vid_seed],
-          [vid_status, vid_preview, vid_out, vid_gen_btn, vid_saved, vid_current,
-           vid_del_btn])
+          vid_outs)
     vid_stop_btn.click(do_stop, None, None)
     vid_saved.input(on_saved_pick, vid_saved, [vid_out, vid_current, vid_del_btn])
     vid_del_btn.click(do_delete, [vid_del_answer, vid_current],
@@ -294,5 +321,12 @@ def build(images, engine):
     open_outputs = [vid_model] + model_outputs + [vid_saved]
     vid_tab.select(on_page_open, [vid_model, vid_src], open_outputs)
 
-    # For the caller's demo.load(fn, inputs, outputs).
-    return on_page_open, [vid_model, vid_src], open_outputs
+    def follow(demo, wake_btn):
+        """Wire follow_video to the page opening and coming back."""
+        watching = demo.load(follow_video, vid_gen_btn, vid_outs,
+                             js=waiting_js("video"), concurrency_limit=None)
+        wake_btn.click(follow_video, vid_gen_btn, vid_outs, cancels=[making, watching],
+                       concurrency_limit=None)
+
+    # For the caller: demo.load(fn, inputs, outputs), and follow(demo, wake_btn).
+    return (on_page_open, [vid_model, vid_src], open_outputs), follow

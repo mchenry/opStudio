@@ -115,6 +115,7 @@ brew install llama.cpp        # macOS; on Linux build llama.cpp with CUDA
 | `opstudio/hardware.py` | GPU detection via `nvidia-smi` and the VRAM-fit estimate |
 | `opstudio/chats.py` | Saving and loading conversations |
 | `opstudio/fetch_llama.py` | Downloads the official llama.cpp Windows build |
+| `opstudio/jobs.py` | Runs replies, pictures and videos on their own, so they go on when the page is gone |
 | `opstudio/imagegen.py` | Starts `sd-server`, sends image jobs, streams progress and previews; image model library |
 | `opstudio/imagekits.py` | The image model families opStudio can run and the companion files each needs |
 | `opstudio/library.py` | Lists saved pictures and videos; deletes one (only inside `images\` or `videos\`) |
@@ -369,6 +370,14 @@ runs on this one:
    usual (Discover, Image, loading another model).
 4. **Stop it** with Ctrl+C in the headless window, **⏻ Quit** on the page, or
    `stop-opStudio.bat`.
+
+**Phones and lost connections:** a phone cuts the page's connection when you switch
+apps or the screen locks. opStudio keeps working: replies, pictures, videos and
+downloads finish on the PC and are saved. When you come back, the page reloads itself
+if it has to and shows the same chat and tab, your unsent text, and the finished (or
+still running) reply, picture or video. Other settings on the page, such as the chosen
+image model, go back to their defaults. **Stop** ends a reply and keeps what was
+written so far. Closing the tab forgets which chat was open: it's under **Saved chats**.
 
 Safety:
 - Anyone who signs in can do everything opStudio can: chat, download and load

@@ -1,19 +1,23 @@
 """The Gradio UI: a Chat tab and a Discover tab (search + download).
 
-The conversation lives in a gr.State as plain turns (see chats.py); the
-Chatbot only displays it. That keeps images and thinking intact no matter how
-Gradio represents them in the Chatbot component.
+The conversation lives in its file as plain turns (see chats.py); the Chatbot only
+displays it. That keeps images and thinking intact no matter how Gradio represents
+them in the Chatbot component. The page keeps just the chat's id, so a page that lost
+its connection, or was reloaded, can pick the chat up again. Replies, pictures and
+videos run as jobs (see jobs.py) that go on when the page is gone.
 """
 import base64
 import html
 import io
 import os
 import threading
+import time
 from pathlib import Path
 
 import gradio as gr
 
-from . import catalog, chats, fetch_sd, hardware, imagegen, imagekits, library, modelinfo, paths, version
+from . import (catalog, chats, fetch_sd, hardware, imagegen, imagekits, jobs, library, modelinfo,
+               paths, version)
 from . import tray, videogen, videokits, videotab
 from . import progress as progress_mod
 
@@ -23,6 +27,8 @@ DEFAULT_SYSTEM = "You are a helpful assistant."
 THINK_TITLE = "💭 Thinking"
 IMAGE_MAX_SIDE = 1024     # downscale photos: big images cost thousands of tokens
 EMPTY_INPUT = {"text": "", "files": []}
+WAITING = "…"
+UNFINISHED = (WAITING, "generating…")     # the stats line while a reply is written
 # The Discover results: a plain HTML table (Gradio's Dataframe always scrolls), full
 # width, every row shown, long names wrapped inside their cells.
 CSS = """
@@ -89,6 +95,108 @@ PICK_ROW_JS = """
   });
 }
 """
+# Coming back to the page. Phones cut the connection of a page in the background, and
+# Gradio 5's page never listens again after that (it says "Connection re-established",
+# but every answer is lost), so the page has to be reloaded. This does it as soon as
+# opStudio answers, and carries over what the browser would lose: unsent text, the tab,
+# and whether a picture or video was awaited (the open chat comes back by its id). If the
+# connection survived, a hidden button's handlers catch up instead, without a reload.
+# Also replaces Gradio's warning that leaving the page on a phone loses your work.
+WAKE_JS = """
+() => {
+  const LOST = "Connection to the server was lost", RISK = "On mobile, the connection can break";
+  const FIELDS = ["ops-msg", "ops-img-prompt", "ops-vid-prompt"];
+  let away = 0, broken = false, waking = false;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const field = (id) => document.querySelector("#" + id + " textarea") ||
+    document.querySelector("#" + id + " input");      // (the message box has file inputs too)
+  const waits = (id) => (document.getElementById(id)?.textContent || "").includes("⏳");
+  const tabs = () => [...document.querySelectorAll('button[role="tab"]')];
+  const keep = () => {
+    const back = { text: {}, picture: waits("ops-img-gen"), video: waits("ops-vid-gen"),
+                   tab: tabs().find((t) => t.ariaSelected === "true")?.textContent.trim() };
+    for (const id of FIELDS) if (field(id)?.value) back.text[id] = field(id).value;
+    sessionStorage.setItem("opstudio-back", JSON.stringify(back));
+  };
+  const reload = () => { keep(); window.location.reload(); };
+  const restore = async () => {
+    const back = (OPS_BACK)();
+    for (let i = 0; i < 40 && !(field("ops-msg") && tabs().length); i++) await wait(250);
+    await wait(500);
+    for (const [id, text] of Object.entries(back.text || {})) {
+      const box = field(id);
+      if (!box || box.value) continue;
+      box.value = text;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const tab = back.tab && tabs().find((t) => t.textContent.trim() === back.tab);
+    if (tab && tab.ariaSelected !== "true") tab.click();
+    sessionStorage.removeItem("opstudio-back");
+  };
+  const wake = async () => {
+    if (waking || document.hidden || !(broken || (away && Date.now() - away > 1000))) return;
+    waking = true;
+    try {
+      while (true) {
+        if (document.hidden || document.getElementById("ops-quit")) return;
+        try {
+          const r = await fetch("gradio_api/app_id", { cache: "no-store" });
+          if (r.status === 401) return reload();                       // sign in again
+          if (r.ok) {
+            const id = (await r.json()).app_id;
+            if (broken || id !== window.gradio_config?.app_id) return reload();
+            break;
+          }
+        } catch (e) { /* not back yet */ }
+        await wait(1000);
+      }
+      away = 0;
+      const box = field("ops-awake"), before = box && box.value;
+      if (!box) return;
+      document.getElementById("ops-wake").click();
+      for (let i = 0; i < 25 && !broken && box.value === before; i++) await wait(200);
+      if (box.value === before && !document.hidden) return reload();
+      sessionStorage.removeItem("opstudio-back");
+    } finally { waking = false; }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return wake();
+    away = away || Date.now();
+    keep();                       // the phone may drop the page itself meanwhile
+  });
+  window.addEventListener("offline", () => { away = away || Date.now(); });
+  window.addEventListener("online", () => setTimeout(wake, 1000));
+  new MutationObserver((changes) => {
+    for (const c of changes) for (const n of c.addedNodes) {
+      const text = n.nodeType === 1 && n.textContent || "";
+      if (text.includes(LOST)) { broken = true; setTimeout(wake, 500); }
+      if (!text.includes(RISK)) continue;
+      const parts = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+      while (parts.nextNode())
+        if (parts.currentNode.data.includes(RISK))
+          parts.currentNode.data = "This can take a while. You can leave this page: opStudio " +
+            "keeps working, and shows the result when you come back.";
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+  restore();
+}
+"""
+# What WAKE_JS kept before a reload. Read once, whichever script comes first.
+BACK_JS = """() => window.opsBack = window.opsBack ||
+  JSON.parse(sessionStorage.getItem("opstudio-back") || "{}")"""
+WAKE_JS = WAKE_JS.replace("OPS_BACK", BACK_JS)
+
+
+def waiting_js(what):
+    """For the loads of follow_picture and follow_video: the Generate button's label (their
+    first input) reads as waiting if this tab waited for `what` before the reload."""
+    return f"(label, ...rest) => [({BACK_JS})().{what} ? '⏳' : label, ...rest]"
+
+
+# The open chat's id, kept by the browser for this tab (it survives a reload).
+KEEP_CHAT_JS = """(id) => { if (id) sessionStorage.setItem("opstudio-chat", id); }"""
+FORGET_CHAT_JS = """(...args) => { sessionStorage.removeItem("opstudio-chat"); return args; }"""
+KEPT_CHAT_JS = """() => [sessionStorage.getItem("opstudio-chat") || ""]"""
 # Dark mode by default (add ?__theme=light to the address for light). The launcher
 # already opens the page with ?__theme=dark; this covers bookmarks and plain URLs,
 # and keeps it dark if the computer switches between light and dark meanwhile.
@@ -259,6 +367,14 @@ def assistant_turn(ev):
             "thinking_done": ev["thinking_done"]}
 
 
+def stopped(latest):
+    """The last item of a reply job that was stopped: (conversation, stats)."""
+    conv, _ = latest
+    if conv and conv[-1]["role"] == "assistant":
+        conv = conv[:-1] + [dict(conv[-1], thinking_done=True)]
+    return conv, "⏹ Stopped."
+
+
 def to_display(conv):
     """Conversation turns -> Chatbot messages."""
     out = []
@@ -306,6 +422,7 @@ def delete_js(what):
 
 
 REWORK, EDIT = "Rework it", "Edit it as instructed"
+BUSY = ("A picture or video is already being made: wait for it, or press Stop.")
 PROMPT_HINT = "e.g. a watercolor fox in a snowy forest at dawn"
 EDIT_HINT = "What to change, e.g. make the sky stormy · remove the cup · turn it into a sketch"
 EDIT2_HINT = ("How to combine them, e.g. put the person from picture 1 into the scene in "
@@ -359,6 +476,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
     image model headless mode serves, chosen on the Image tab when the page opens."""
     gpu = hardware.detect_gpu()
     images = images or imagegen.ImageEngine()
+    replies = jobs.Replies()
     for name in videogen.adopt():     # video files that landed among the chat models
         print(f"Moved video model file {name} to {paths.IMAGE_MODELS}")
 
@@ -382,7 +500,8 @@ def build_app(engine, images=None, startup=None, image_model=None):
         return text
 
     with gr.Blocks(title="opStudio", css=CSS,
-                   js=f"() => {{ ({DARK_JS.strip()})(); ({PICK_ROW_JS.strip()})(); }}") as demo:
+                   js=f"() => {{ ({DARK_JS.strip()})(); ({PICK_ROW_JS.strip()})(); "
+                      f"({WAKE_JS.strip()})(); }}") as demo:
         with gr.Row(equal_height=True, elem_id="ops-header"):
             gr.Markdown(f"# opStudio\nRun open models locally · version `{version.label()}`")
             quit_btn = gr.Button("⏻ Quit opStudio", variant="stop", size="sm", scale=0,
@@ -390,8 +509,10 @@ def build_app(engine, images=None, startup=None, image_model=None):
                                  min_width=160)
         quit_md = gr.Markdown()
         gr.Markdown(f"{hardware.gpu_summary(gpu)}  \n{engine.describe()}", elem_id="ops-hw")
-        conv_state = gr.State([])
-        chat_id = gr.State(None)
+        # in the page itself: Gradio forgets a gr.State an hour after the page is gone
+        chat_id = gr.Textbox(visible="hidden", elem_id="ops-chat-id")
+        wake_btn = gr.Button(visible="hidden", elem_id="ops-wake")     # see WAKE_JS
+        awake = gr.Textbox(visible="hidden", elem_id="ops-awake")
         repo_state = gr.State({})     # {"files": {variant key: [files]}, "meta": {...}}
 
         with gr.Tab("Chat"):
@@ -438,7 +559,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
                             placeholder="Type a message and press Enter · attach or paste images "
                                         "with a 🖼 vision model",
                             file_types=["image"], file_count="multiple",
-                            show_label=False, scale=9, autofocus=True)
+                            show_label=False, scale=9, autofocus=True, elem_id="ops-msg")
                         stop_btn = gr.Button("Stop", scale=1)
                     stats_md = gr.Markdown()
 
@@ -476,7 +597,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
                         label="Strength",
                         info="How much to change: low stays close to the picture, high "
                              "repaints most of it")
-                    img_prompt = gr.Textbox(label="Prompt", lines=4,
+                    img_prompt = gr.Textbox(label="Prompt", lines=4, elem_id="ops-img-prompt",
                                             placeholder="e.g. a watercolor fox in a snowy "
                                                         "forest at dawn")
                     with gr.Accordion("More settings", open=False):
@@ -498,7 +619,8 @@ def build_app(engine, images=None, startup=None, image_model=None):
                                              label="Seed (-1 = random; reuse one to repeat "
                                                    "a picture)")
                     with gr.Row():
-                        gen_btn = gr.Button("🎨 Generate", variant="primary")
+                        gen_btn = gr.Button("🎨 Generate", variant="primary",
+                                            elem_id="ops-img-gen")
                         img_stop_btn = gr.Button("Stop")
                     img_status_md = gr.Markdown()
                 with gr.Column(scale=2):
@@ -517,7 +639,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
             img_current = gr.Textbox(visible=False)   # path of the picture shown above
             img_del_answer = gr.Textbox(visible=False)
 
-        video_load = videotab.build(images, engine)
+        video_load, video_follow = videotab.build(images, engine)
 
         with gr.Tab("Discover"):
             gr.Markdown(
@@ -603,13 +725,24 @@ def build_app(engine, images=None, startup=None, image_model=None):
                     "No model was loaded.")
             return engine.status()
 
-        def respond(mm, conv, cid, sys_prompt, temp, tp, max_tok):
-            """Outputs: chatbot, msg, conv_state, chat_id, stats."""
+        def write_reply(conv, sys_prompt, temp, tp, max_tok):
+            """A reply job's steps: (conversation so far, stats) as it's written."""
+            yield conv, WAITING
+            current = conv
+            try:
+                messages = build_messages(sys_prompt, conv, engine.vision)
+                for ev in engine.chat(messages, temp, tp, max_tok):
+                    current = conv + [assistant_turn(ev)]
+                    yield current, ev["stats"]
+            except Exception as e:
+                yield current, f"❌ {e}"
+
+        def respond(mm, cid, sys_prompt, temp, tp, max_tok):
+            """Outputs: chatbot, msg, chat_id, stats."""
             mm = mm or {}
             text = (mm.get("text") or "").strip()
             files = list(mm.get("files") or [])
-            conv = list(conv or [])
-            unchanged = (to_display(conv), gr.update(), conv, cid, gr.update())
+            unchanged = (gr.update(),) * 4
             if not text and not files:
                 yield unchanged
                 return
@@ -626,45 +759,93 @@ def build_app(engine, images=None, startup=None, image_model=None):
                 if not text:
                     yield unchanged
                     return
-            cid = cid or chats.new_id()
+            if replies.running(cid):
+                gr.Warning("The last reply is still being written: wait for it, or press Stop.")
+                yield unchanged
+                return
+            conv = chats.load(cid)["messages"] if chats.exists(cid) else []
+            cid = cid if conv else chats.new_id()
             conv.append({"role": "user", "content": text,
                          "images": chats.store_images(cid, files)})
-            chats.save(cid, conv, sys_prompt, engine.model_name)
-            yield to_display(conv), EMPTY_INPUT, conv, cid, "…"
+            model = engine.model_name
+            chats.save(cid, conv, sys_prompt, model)
+            job = replies.start(cid, write_reply(conv, sys_prompt, float(temp), float(tp),
+                                                 int(max_tok)),
+                                on_end=lambda last: chats.save(cid, last[0], sys_prompt, model))
+            # an update, not the bare value: Gradio's page edits a bare value in place when
+            # the next item comes, which breaks the box if it isn't drawn yet
+            yield to_display(conv), gr.update(value=dict(EMPTY_INPUT)), cid, WAITING
+            if job is not None:           # None: another page just sent one to this chat
+                for conv, stats in job.follow():
+                    yield to_display(conv), gr.update(), gr.update(), stats
 
-            current = conv
-            try:
-                messages = build_messages(sys_prompt, conv, engine.vision)
-                for ev in engine.chat(messages, float(temp), float(tp), int(max_tok)):
-                    current = conv + [assistant_turn(ev)]
-                    yield to_display(current), gr.update(), current, cid, ev["stats"]
-            except Exception as e:
-                yield to_display(current), gr.update(), current, cid, f"❌ {e}"
-            chats.save(cid, current, sys_prompt, engine.model_name)
+        def stop_reply(cid):
+            """Ends the reply, keeping what's written; its follower shows the rest."""
+            job = replies.last(cid)
+            if job is None or not job.finish(stopped):
+                gr.Info("No reply is being written.")
 
         def new_chat():
             gr.Info("Started a new chat.")
-            return [], [], None, ""
+            return [], "", ""
+
+        def show_chat(cid):
+            """A saved chat, then its reply as it's written, if one is. Outputs: chatbot,
+            chat_id, system, stats."""
+            d = chats.load(cid)
+            yield to_display(d["messages"]), cid, d.get("system", DEFAULT_SYSTEM), ""
+            job = replies.last(cid)
+            if job is not None:
+                for conv, stats in job.follow():
+                    yield to_display(conv), gr.update(), gr.update(), stats
 
         def open_chat(cid):
-            if not cid:
-                return gr.update(), gr.update(), gr.update(), gr.update()
-            d = chats.load(cid)
-            conv = d["messages"]
-            return to_display(conv), conv, cid, d.get("system", DEFAULT_SYSTEM)
+            if cid:
+                yield from show_chat(cid)
+            else:
+                yield (gr.update(),) * 4
+
+        def reopen_chat(cid):
+            """The page was (re)loaded: open the chat this browser tab had open.
+            Outputs: show_chat's, then the list of saved chats."""
+            listed = gr.update(choices=chats.choices())
+            if not chats.exists(cid):
+                yield gr.update(), "", gr.update(), gr.update(), listed
+                return
+            for out in show_chat(cid):
+                yield out + (listed,)
+
+        def wake_chat(cid, stats):
+            """The page is back after losing its connection, maybe mid-reply. Outputs:
+            chatbot, stats."""
+            job = replies.last(cid)
+            if job is None or (job.done and stats not in UNFINISHED):
+                yield gr.update(), gr.update()
+                return
+            for conv, stats in job.follow():
+                yield to_display(conv), stats
+
+        def wake_model(label):
+            """Outputs: status, Load button."""
+            while engine.loading and str(label).startswith("⏳"):
+                yield gr.update(), gr.update()
+                time.sleep(0.5)
+            yield chat_status(), gr.update(value="Load", interactive=True)
 
         def delete_chat(cid):
             if cid:
+                replies.forget(cid)
                 chats.delete(cid)
                 gr.Info("Chat deleted.")
             else:
                 gr.Info("This chat isn't saved yet, so there's nothing to delete. "
                         "It was cleared.")
-            return [], [], None, gr.update(choices=chats.choices(), value=None)
+            return [], "", gr.update(choices=chats.choices(), value=None), ""
 
         def do_quit():
             """Stop the model and the app (there may be no console to close)."""
             tray.hide()                 # headless in the background has an icon
+            replies.finish_all(stopped)     # keep what's written so far
             if images.swap:
                 images.swap.close()
             engine.unload()
@@ -686,14 +867,31 @@ def build_app(engine, images=None, startup=None, image_model=None):
         unload_btn.click(do_unload, None, status_md)
 
         reply = msg.submit(respond,
-                           [msg, conv_state, chat_id, system, temperature, top_p, max_tokens],
-                           [chatbot, msg, conv_state, chat_id, stats_md])
-        reply.then(lambda: gr.update(choices=chats.choices()), None, saved_dd)
-        stop_btn.click(None, None, None, cancels=[reply])
+                           [msg, chat_id, system, temperature, top_p, max_tokens],
+                           [chatbot, msg, chat_id, stats_md])
+        list_chats = lambda: gr.update(choices=chats.choices())
+        reply.then(list_chats, None, saved_dd)
+        stop_btn.click(stop_reply, chat_id, None)
 
-        new_btn.click(new_chat, None, [chatbot, conv_state, chat_id, stats_md])
-        saved_dd.input(open_chat, saved_dd, [chatbot, conv_state, chat_id, system])
-        delete_btn.click(delete_chat, chat_id, [chatbot, conv_state, chat_id, saved_dd])
+        # Whatever shows a chat ends what followed another one (`cancels`): only the
+        # following stops, the reply itself goes on and is saved in its chat.
+        shown = [chatbot, chat_id, system, stats_md]
+        reopen = demo.load(reopen_chat, chat_id, shown + [saved_dd], js=KEPT_CHAT_JS,
+                           concurrency_limit=None)
+        woken = wake_btn.click(wake_chat, [chat_id, stats_md], [chatbot, stats_md],
+                               cancels=[reply, reopen], concurrency_limit=None)
+        woken.then(list_chats, None, saved_dd)
+        opened = saved_dd.input(open_chat, saved_dd, shown, cancels=[reply, reopen, woken],
+                                concurrency_limit=None)
+        wake_btn.click(None, None, None, cancels=[opened])
+        followers = [reply, reopen, woken, opened]
+        new_btn.click(new_chat, None, [chatbot, chat_id, stats_md], cancels=followers,
+                      js=FORGET_CHAT_JS)
+        delete_btn.click(delete_chat, chat_id, [chatbot, chat_id, saved_dd, stats_md],
+                         cancels=followers, js=FORGET_CHAT_JS)
+        chat_id.change(None, chat_id, None, js=KEEP_CHAT_JS)
+        wake_btn.click(lambda: str(time.time()), None, awake, concurrency_limit=None)
+        wake_btn.click(wake_model, load_btn, [status_md, load_btn], concurrency_limit=None)
 
         # ----- discover tab handlers -----
 
@@ -1252,6 +1450,29 @@ def build_app(engine, images=None, startup=None, image_model=None):
                 else:
                     yield out + (gr.update(), gr.update())
 
+        def generate_picture(*args):
+            """Makes the picture as a job, which goes on without the page."""
+            job = images.work.start("picture", do_generate_tracked(*args))
+            if job is None:
+                gr.Warning(BUSY)
+                yield (gr.update(),) * 8
+                return
+            yield from job.follow()
+
+        def follow_picture(label, session):
+            """The page was opened, or is back after losing its connection: show the saved
+            pictures, and the one being made. `label`: the Generate button's, which tells
+            whether this page still waits for a picture. Outputs: as do_generate_tracked."""
+            files = saved_pictures()
+            keep = gr.update()
+            waiting = str(label).startswith("⏳")
+            yield (keep, keep, files if files != session else keep, files,
+                   gr.update(value="🎨 Generate", interactive=True) if waiting else keep,
+                   keep, keep, keep)
+            job = images.work.last("picture")
+            if job is not None and (job.running or waiting):
+                yield from job.follow()
+
         def on_gallery_pick(session, evt: gr.SelectData):
             """A picture in the strip was clicked: show it above. Outputs: picture,
             path, ✏️ button, 🗑 button."""
@@ -1278,12 +1499,6 @@ def build_app(engine, images=None, startup=None, image_model=None):
             return (shown, session, session, shown or "",
                     gr.update(visible=bool(shown)), gr.update(visible=bool(shown)),
                     f"🗑 Deleted `{name}`.")
-
-        def on_pictures_open():
-            """Each page visit: the strip shows every saved picture. Outputs: strip,
-            list."""
-            session = saved_pictures()
-            return session, session
 
         def do_img_stop():
             if images.job_id:
@@ -1320,6 +1535,7 @@ def build_app(engine, images=None, startup=None, image_model=None):
 
         demo.load(on_page_open, None, [model_dd, ctx, ngl, status_md])
         demo.load(*video_load)
+        video_follow(demo, wake_btn)
 
         def on_startup_tick():
             """Every 2 s while the startup load runs; stops itself when it's done."""
@@ -1329,18 +1545,23 @@ def build_app(engine, images=None, startup=None, image_model=None):
         startup_timer.tick(on_startup_tick, None,
                            [model_dd, ctx, ngl, status_md, startup_timer])
         parts_btn.click(do_parts, img_model_dd, [img_info_md, parts_btn, img_model_dd])
-        gr.on([gen_btn.click, img_prompt.submit], do_generate_tracked,
+        img_outs = [img_status_md, img_out, img_gallery, img_session, gen_btn, use_btn,
+                    img_del_btn, img_current]
+        making = gr.on(
+              [gen_btn.click, img_prompt.submit], generate_picture,
               [img_model_dd, img_prompt, img_negative, img_w, img_h, img_steps, img_cfg,
                img_seed, img_session, img_src, img_mode, img_strength, img_src2],
-              [img_status_md, img_out, img_gallery, img_session, gen_btn, use_btn,
-               img_del_btn, img_current])
+              img_outs)
         img_gallery.select(on_gallery_pick, img_session,
                            [img_out, img_current, use_btn, img_del_btn])
         img_del_btn.click(do_delete_picture, [img_del_answer, img_current, img_session],
                           [img_out, img_gallery, img_session, img_current, use_btn,
                            img_del_btn, img_status_md],
                           js=_ask_then(delete_js("picture"), 2, picks=(0,)))
-        demo.load(on_pictures_open, None, [img_gallery, img_session])
+        watching = demo.load(follow_picture, [gen_btn, img_session], img_outs,
+                             js=waiting_js("picture"), concurrency_limit=None)
+        wake_btn.click(follow_picture, [gen_btn, img_session], img_outs,
+                       cancels=[making, watching], concurrency_limit=None)
         if image_model:
             # headless with [image]: start the Image tab on the model the API serves
             # (.change then fills in its sizes and steps, as when picked by hand)

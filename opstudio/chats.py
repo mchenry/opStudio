@@ -4,23 +4,57 @@ A conversation is a list of turns:
     {"role": "user", "content": "text", "images": ["path", ...]}
     {"role": "assistant", "content": "answer", "thinking": "..."}
 """
+import functools
 import json
+import os
 import shutil
+import threading
 import time
 from pathlib import Path
 
 from . import paths
 
 
+_lock = threading.RLock()      # replies are saved from their own threads (see jobs)
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def run(*args):
+        with _lock:
+            return fn(*args)
+    return run
+
+
 def new_id():
-    return time.strftime("%Y%m%d-%H%M%S")
+    base = chat_id = time.strftime("%Y%m%d-%H%M%S")
+    n = 1
+    while _file(chat_id).exists():       # another page started one this second
+        n += 1
+        chat_id = f"{base}-{n}"
+    return chat_id
+
+
+def _check(chat_id):
+    """The page sends the id back, so make sure it's a plain name, not a path."""
+    if not chat_id or chat_id.startswith(".") or any(c in chat_id for c in '/\\:\0'):
+        raise ValueError(f"“{chat_id}” isn't a chat id.")
+
+
+def exists(chat_id):
+    try:
+        return _file(chat_id).exists()
+    except ValueError:
+        return False
 
 
 def _file(chat_id):
+    _check(chat_id)
     return paths.CHATS / f"{chat_id}.json"
 
 
 def _image_dir(chat_id):
+    _check(chat_id)
     return paths.CHATS / "images" / chat_id
 
 
@@ -50,6 +84,7 @@ def _title(conv):
     return "(empty chat)"
 
 
+@_locked
 def save(chat_id, conv, system, model):
     paths.CHATS.mkdir(parents=True, exist_ok=True)
     f = _file(chat_id)
@@ -62,7 +97,14 @@ def save(chat_id, conv, system, model):
     data = {"id": chat_id, "title": _title(conv), "model": model, "system": system,
             "created": created or time.strftime("%Y-%m-%d %H:%M"),
             "updated": time.strftime("%Y-%m-%d %H:%M"), "version": 2, "messages": conv}
-    f.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    new = f.with_suffix(".tmp")          # never leave half a file behind
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    new.write_text(text, encoding="utf-8")
+    try:
+        os.replace(new, f)
+    except PermissionError:              # Windows: something (antivirus) has f open
+        f.write_text(text, encoding="utf-8")
+        new.unlink(missing_ok=True)
 
 
 def normalize(messages):
@@ -85,12 +127,14 @@ def normalize(messages):
     return conv
 
 
+@_locked
 def load(chat_id):
     d = json.loads(_file(chat_id).read_text(encoding="utf-8"))
     d["messages"] = normalize(d.get("messages"))
     return d
 
 
+@_locked
 def delete(chat_id):
     f = _file(chat_id)
     if f.exists():
@@ -98,6 +142,7 @@ def delete(chat_id):
     shutil.rmtree(_image_dir(chat_id), ignore_errors=True)
 
 
+@_locked
 def choices():
     """[(label, id)] newest first, for a dropdown."""
     out = []

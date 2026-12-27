@@ -153,6 +153,7 @@ class PythonBackend:
 
     def __init__(self):
         self.llm = None
+        self._one = threading.Lock()    # it can only write one reply at a time
 
     def load(self, model_path, n_ctx, n_gpu_layers, projector=None):
         self.unload()
@@ -175,11 +176,12 @@ class PythonBackend:
             gc.collect()      # release VRAM before the next model loads
 
     def stream(self, messages, temperature, top_p, max_tokens):
-        for chunk in self.llm.create_chat_completion(
-                messages=messages, stream=True, temperature=temperature,
-                top_p=top_p, max_tokens=max_tokens):
-            delta = chunk["choices"][0].get("delta", {})
-            yield "", delta.get("content") or "", None
+        with self._one:
+            for chunk in self.llm.create_chat_completion(
+                    messages=messages, stream=True, temperature=temperature,
+                    top_p=top_p, max_tokens=max_tokens):
+                delta = chunk["choices"][0].get("delta", {})
+                yield "", delta.get("content") or "", None
 
 
 def split_think(reasoning, content):
@@ -278,6 +280,11 @@ class Engine:
     def busy(self):
         """True while a reply is being written."""
         return self.loaded and (self._chats > 0 or self.backend.busy())
+
+    @property
+    def loading(self):
+        """True while a model is being loaded or unloaded."""
+        return self._lock.locked()
 
     def abort_load(self):
         if self.backend is not None:

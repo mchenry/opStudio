@@ -19,7 +19,7 @@ from pathlib import Path
 
 import httpx
 
-from . import fetch_sd, imagekits, paths, winjob
+from . import fetch_sd, imagekits, jobs, paths, winjob
 from . import progress as progress_mod
 from .hardware import GIB, no_window
 
@@ -121,6 +121,7 @@ class ImageEngine:
         self._lock = threading.Lock()
         self.job_id = None
         self.installing = False
+        self.work = jobs.Slot()     # the picture or video being made from the page
         self.swap = None        # a gpuswap.GpuSwap: unload the chat model meanwhile
 
     def gpu(self):
